@@ -21,6 +21,7 @@ const SUPPORTED_DEVICE_TYPES = ['heating'];
  * @property {string} serial
  * @property {{ id: string, modelId: string, status?: string }[]} devices - Supported appliances.
  * @property {object[] | null} features - Features of the gateway, null when it could not be read.
+ * @property {Error | null} error - Why it could not be read.
  */
 
 /**
@@ -46,6 +47,7 @@ export async function discoverInventory(client) {
           serial: String(gateway.serial),
           devices,
           features: null,
+          error: null,
         });
       }
     }
@@ -62,6 +64,7 @@ export async function discoverInventory(client) {
       // A gateway that cannot be read must not hide the other ones: the poller
       // tries it again, its appliances join the devices when it answers.
       logger.warn(`Gateway ${gateway.serial} could not be read, skipped: ${err.message}`);
+      gateway.error = err;
       if (!(err instanceof ViCareDeviceCommunicationError)) {
         failure ??= err;
       }

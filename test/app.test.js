@@ -15,10 +15,10 @@ import {
 
 const REDIRECT_URI = 'https://my.gladysassistant.com/redirect/oauth';
 
-function setup(t, { config = {}, override } = {}) {
+function setup(t, { config = {}, override, now } = {}) {
   const vicare = createFakeViCare({ override });
   const gladys = createFakeGladys({ config });
-  const app = registerHandlers(gladys, { fetch: vicare.fetch });
+  const app = registerHandlers(gladys, { fetch: vicare.fetch, now });
   t.after(() => app.stop());
   return { vicare, gladys, app };
 }
@@ -365,6 +365,217 @@ test('a disconnection during the discovery starts no refresh loop', async (t) =>
   vicare.requests.length = 0;
   await advance(t, 10 * 120_000);
   assert.equal(vicare.requests.length, 0);
+});
+
+const OFFLINE = { status: 400, body: fixture('errors/gateway-offline') };
+
+for (const [name, read] of [
+  ['a scan', (gladys) => gladys.handlers.scanRequest()],
+  ['a connection test', (gladys) => gladys.handlers['action:test_connection']({})],
+]) {
+  test(`${name} that reads the gateways again updates the status`, async (t) => {
+    let offline = true;
+    const { gladys } = setup(t, {
+      config: linkedConfig(),
+      override: ({ url }) => (offline && url.pathname.endsWith('/features') ? OFFLINE : undefined),
+    });
+    await gladys.connect();
+    assert.equal(gladys.lastStatus().connected, false);
+    offline = false;
+    await read(gladys);
+    assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+  });
+}
+
+test('the reading that follows a command updates the status', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let offline = false;
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      offline && url.pathname.endsWith(`/gateways/${HEATPUMP_GATEWAY}/features`)
+        ? OFFLINE
+        : undefined,
+  });
+  await gladys.connect();
+  offline = true;
+  await advance(t, 2 * 120_000);
+  assert.match(gladys.lastStatus().message.en, /^1 of 2 gateway/);
+  offline = false;
+  const dhw = gladys.externalIds('dhw', `${HEATPUMP_GATEWAY}-0`);
+  await gladys.handlers.setValue(
+    { external_id: dhw.device },
+    { external_id: dhw.feature('target-temperature') },
+    48,
+  );
+  await advance(t, 15_000);
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+});
+
+test('a connection test restarts the refresh loop stopped by an authorization error', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let refused = false;
+  const { vicare, gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      refused && url.pathname.startsWith('/iot/')
+        ? { status: 401, body: { error: 'EXPIRED TOKEN' } }
+        : undefined,
+  });
+  await gladys.connect();
+  refused = true;
+  await advance(t, 2 * 120_000);
+  assert.deepEqual(gladys.lastStatus(), { connected: false, message: MESSAGES.authExpired });
+
+  refused = false;
+  await gladys.handlers['action:test_connection']({});
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+  vicare.requests.length = 0;
+  await advance(t, 2 * 120_000);
+  assert.equal(featureCalls(vicare).length, 2);
+});
+
+test('the status gives the reason of a gateway that is refused, not offline', async (t) => {
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 403, body: { statusCode: 403, errorType: 'PACKAGE_NOT_PAID_FOR' } }
+        : undefined,
+  });
+  await gladys.connect();
+  const { connected, message } = gladys.lastStatus();
+  assert.equal(connected, true);
+  assert.match(message.en, /1 of 2 gateway\(s\) \(This feature needs a paid ViCare API plan\)/);
+  assert.match(message.fr, /1 passerelle\(s\) sur 2/);
+  assert.doesNotMatch(message.en, /unreachable|online/);
+  const answer = await gladys.handlers['action:test_connection']({});
+  assert.match(answer.en, /needs a paid ViCare API plan/);
+  assert.doesNotMatch(answer.en, /unreachable/);
+});
+
+test('a command finds an appliance the account did not list at start-up', async (t) => {
+  let time = Date.now();
+  let partial = true;
+  const { vicare, gladys } = setup(t, {
+    config: linkedConfig({ token_expires_at: Number.MAX_SAFE_INTEGER }),
+    now: () => time,
+    override: ({ url }) => {
+      if (!partial || !url.pathname.endsWith('/equipment/installations')) {
+        return undefined;
+      }
+      const body = fixture('installations');
+      const [installation] = body.data;
+      installation.gateways = installation.gateways.filter((g) => g.serial !== BOILER_GATEWAY);
+      return { status: 200, body };
+    },
+  });
+  await gladys.connect();
+  partial = false;
+  const dhw = gladys.externalIds('dhw', `${BOILER_GATEWAY}-0`);
+  const setpoint = () =>
+    gladys.handlers.setValue(
+      { external_id: dhw.device },
+      { external_id: dhw.feature('target-temperature') },
+      48,
+    );
+  // Not at every command: the Gladys thermostat sends one a minute.
+  const calls = vicare.apiRequests().length;
+  await assert.rejects(setpoint(), /has not answered yet/);
+  assert.equal(vicare.apiRequests().length, calls);
+
+  time += 3600 * 1000;
+  await setpoint();
+  assert.equal(vicare.commands().length, 1);
+  assert.equal(gladys.discoveredDevices.length, 6);
+});
+
+// An IAM accepting each refresh token once; `hold` holds back the first answer.
+function singleUseIam({ hold }) {
+  const used = new Set();
+  return async ({ url, body }) => {
+    if (!url.pathname.endsWith('/token')) {
+      return undefined;
+    }
+    if (used.has(body.refresh_token)) {
+      return { status: 400, body: { error: 'invalid_grant' } };
+    }
+    used.add(body.refresh_token);
+    if (used.size === 1) {
+      await hold();
+    }
+    return undefined;
+  };
+}
+
+test('a reconnection during a token refresh does not send the refresh token twice', async (t) => {
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const { gladys } = setup(t, {
+    config: linkedConfig({ token_expires_at: 0 }),
+    override: singleUseIam({
+      hold: () => {
+        reached.resolve();
+        return answer.promise;
+      },
+    }),
+  });
+  const first = gladys.connect();
+  await reached.promise;
+  gladys.emit('disconnected');
+  const second = gladys.connect();
+  answer.resolve();
+  await Promise.all([first, second]);
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+  assert.equal(gladys.config.refresh_token, 'refresh-1');
+});
+
+test('tokens Gladys could not store are kept, and stored at the next connection', async (t) => {
+  const { gladys } = setup(t, {
+    config: linkedConfig({ token_expires_at: 0 }),
+    override: singleUseIam({ hold: async () => {} }),
+  });
+  const { setConfig } = gladys;
+  gladys.setConfig = async () => {
+    throw new Error('Gladys is restarting');
+  };
+  await gladys.connect();
+  assert.equal(gladys.config.refresh_token, 'stored-refresh');
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+
+  gladys.setConfig = setConfig;
+  gladys.emit('disconnected');
+  await gladys.connect();
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+  assert.equal(gladys.config.refresh_token, 'refresh-1');
+});
+
+test('a client replaced during its token refresh does not overwrite the new account', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  const { gladys } = setup(t, {
+    config: linkedConfig({ token_expires_at: 0 }),
+    override: ({ url, body }) => {
+      if (!url.pathname.endsWith('/token') || body.grant_type !== 'refresh_token') {
+        return undefined;
+      }
+      reached.resolve();
+      return answer.promise;
+    },
+  });
+  const first = gladys.connect();
+  await reached.promise;
+  const url = new URL(await gladys.handlers.oauthAuthorizeUrl('vicare_account', REDIRECT_URI));
+  await gladys.handlers.oauthCallback('vicare_account', {
+    code: 'abc',
+    state: url.searchParams.get('state'),
+    redirectUri: REDIRECT_URI,
+  });
+  const linked = gladys.config.refresh_token;
+  answer.resolve();
+  await first;
+  assert.equal(gladys.config.refresh_token, linked);
 });
 
 // Emit 'connected', and call `meanwhile` while the config is being read.

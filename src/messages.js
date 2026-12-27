@@ -2,7 +2,11 @@
 // User-facing messages (connection status, action results), English + French.
 // -----------------------------------------------------------------------------
 
-import { ViCareAuthError, ViCareRateLimitError } from './vicare/errors.js';
+import {
+  ViCareAuthError,
+  ViCareDeviceCommunicationError,
+  ViCareRateLimitError,
+} from './vicare/errors.js';
 
 export const MESSAGES = {
   missingClientId: {
@@ -19,15 +23,44 @@ export const MESSAGES = {
   },
 };
 
-// Some gateways do not answer: the account works, their appliances do not.
-export function unreachableMessage({ unreachable, total }) {
+/**
+ * Message about the gateways that could not be read, undefined when they all
+ * were. An offline gateway comes back by itself; another error is given as is,
+ * the user may have to act on it.
+ * @param {{ total: number, errors: Error[] }} readings
+ */
+export function gatewaysMessage({ total, errors }) {
+  const isOffline = (err) => err instanceof ViCareDeviceCommunicationError;
+  const offline = errors.filter(isOffline).length;
+  const failures = errors.filter((err) => !isOffline(err));
+  const parts = [];
+  if (offline > 0) {
+    parts.push({
+      en:
+        `${offline} of ${total} gateway(s) unreachable: their appliances keep their last ` +
+        'values until the gateway is back online.',
+      fr:
+        `${offline} passerelle(s) sur ${total} injoignable(s) : leurs appareils gardent leurs ` +
+        "dernières valeurs jusqu'au retour de la passerelle.",
+    });
+  }
+  if (failures.length > 0) {
+    const reasons = [...new Set(failures.map((err) => err.message))].join(', ');
+    parts.push({
+      en:
+        `ViCare API error for ${failures.length} of ${total} gateway(s) (${reasons}): ` +
+        'their appliances are not updated.',
+      fr:
+        `Erreur de l'API ViCare pour ${failures.length} passerelle(s) sur ${total} ` +
+        `(${reasons}) : leurs appareils ne sont pas mis à jour.`,
+    });
+  }
+  if (parts.length === 0) {
+    return undefined;
+  }
   return {
-    en:
-      `${unreachable} of ${total} gateway(s) unreachable: their appliances keep their last ` +
-      'values, and are updated again as soon as the gateway is back online.',
-    fr:
-      `${unreachable} passerelle(s) sur ${total} injoignable(s) : leurs appareils gardent leurs ` +
-      'dernières valeurs, et seront mis à jour dès le retour de la passerelle.',
+    en: parts.map((part) => part.en).join(' '),
+    fr: parts.map((part) => part.fr).join(' '),
   };
 }
 

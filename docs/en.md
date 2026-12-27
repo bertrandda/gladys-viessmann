@@ -164,7 +164,8 @@ Good to know:
 - The integration reads every value of a gateway in **a single call**. The
   default interval (120 s) uses about 720 of the 1450 daily calls. With
   several gateways, the interval is multiplied by their number to stay within
-  the quota.
+  the quota. A gateway that never answers (an old one still listed in your
+  account) barely counts: after a few tries, it is read about once an hour.
 - After a command, the new value shows up right away, and the appliance is
   read again about fifteen seconds later to confirm it.
 - When the quota is exhausted, the integration pauses until it renews. The
@@ -198,10 +199,12 @@ Good to know:
 - **"ViCare API daily quota reached"**: wait for the time shown and raise the
   refresh interval.
 - **"… gateway(s) unreachable"**: the devices of an offline gateway keep their
-  last values, the others keep being updated. The gateway is read again at
-  every refresh, and its devices are updated as soon as it is back online. A
-  gateway that was already offline when the integration started has no device
-  in the Discovery tab until then, and refuses commands.
+  last values, the others keep being updated. Its devices are updated again
+  when it is back online. A gateway that was already offline when the
+  integration started has no device in the Discovery tab until then, and refuses
+  commands: click **Test the connection** to try it right away.
+- **"ViCare API error for … gateway(s)"**: ViCare refuses to read these
+  gateways, for the reason given in the message. The others keep being updated.
 - **Energy costs far too high in Gladys** (integration 1.1.0 or older): today's
   consumptions were counted several times. After updating the integration, open
   its **Discovery** tab and click **Update** on the boiler or heat pump. Its

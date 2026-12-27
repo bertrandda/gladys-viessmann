@@ -24,6 +24,12 @@ const HEARTBEAT_MS = 30 * 60 * 1000;
 const REFRESH_AFTER_COMMAND_MS = 15_000;
 // Margin after the quota reset date before calling again.
 const RATE_LIMIT_MARGIN_MS = 60_000;
+// A gateway that never answered may be gone for good (an old one still listed in
+// the account): tried at each of the first refreshes, as it may just be
+// starting, then about once an hour and at most one refresh in ten.
+const SILENT_FIRST_TRIES = 5;
+const SILENT_RETRY_MS = 60 * 60 * 1000;
+const SILENT_MIN_REFRESHES = 10;
 // Gladys accepts at most 100 states per request.
 const MAX_STATES_PER_REQUEST = 100;
 
@@ -62,13 +68,45 @@ export class Poller {
     this.timer = null;
     this.soonTimer = null;
     this.soonGateways = new Set();
+    this.refreshes = 0;
     // Feature external id -> { state, at } of the last value Gladys accepted.
     this.lastPublished = new Map();
   }
 
-  /** Delay between two refreshes, in ms. */
+  /**
+   * The gateways read at every refresh, and the silent ones, read once every
+   * `silentEvery` refreshes. When none ever answered, they are all tried.
+   */
+  plan() {
+    const gateways = this.registry.gatewayList();
+    const answered = gateways.filter((gateway) => gateway.answered);
+    if (answered.length === 0) {
+      return { regular: gateways, silent: [], silentEvery: 1 };
+    }
+    const refreshMs = this.intervalSeconds * 1000 * answered.length;
+    return {
+      regular: answered,
+      silent: gateways.filter((gateway) => !gateway.answered),
+      silentEvery: Math.max(SILENT_MIN_REFRESHES, Math.round(SILENT_RETRY_MS / refreshMs)),
+    };
+  }
+
+  /**
+   * Delay between two refreshes, in ms: the interval setting times the average
+   * number of calls of a refresh, so the daily number of calls stays the same.
+   */
   intervalMs() {
-    return this.intervalSeconds * 1000 * Math.max(1, this.registry.gatewayList().length);
+    const { regular, silent, silentEvery } = this.plan();
+    const calls = regular.length + silent.length / silentEvery;
+    return Math.round(this.intervalSeconds * 1000 * Math.max(1, calls));
+  }
+
+  /** The gateways to read at this refresh. */
+  nextGateways() {
+    const { regular, silent, silentEvery } = this.plan();
+    this.refreshes += 1;
+    const trySilent = this.refreshes <= SILENT_FIRST_TRIES || this.refreshes % silentEvery === 0;
+    return trySilent ? [...regular, ...silent] : regular;
   }
 
   /**
@@ -98,6 +136,13 @@ export class Poller {
     }
   }
 
+  /** Everything was just read by a discovery: wait for a full interval again. */
+  postpone() {
+    if (this.running) {
+      this.schedule(this.intervalMs());
+    }
+  }
+
   schedule(delay) {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.tick(), delay);
@@ -109,7 +154,7 @@ export class Poller {
     }
     let failure = null;
     try {
-      await this.refreshGateways(this.registry.gatewayList());
+      await this.refreshGateways(this.nextGateways());
     } catch (err) {
       failure = err;
     }
@@ -145,6 +190,9 @@ export class Poller {
       const gateways = this.registry.gatewayList().filter((g) => serials.includes(g.serial));
       try {
         await this.refreshGateways(gateways);
+        if (this.running) {
+          this.onResult(null);
+        }
       } catch (err) {
         if (!this.running) {
           return;
@@ -162,27 +210,38 @@ export class Poller {
    * does not hold back the next ones. Throws when the whole account is refused
    * (dead token, exhausted quota), or when no gateway could be read and not
    * because they are offline: the API itself is failing.
+   *
+   * The loop may be stopped during a call. The registry then belongs to the
+   * next one: a late answer, good or bad, is ignored.
    * @param {{ installationId: number | string, serial: string }[]} gateways
    */
   async refreshGateways(gateways) {
     let refreshed = 0;
     let failure = null;
-    for (const gateway of gateways) {
-      if (!this.running) {
-        return;
-      }
+    for (const { installationId, serial } of gateways) {
       try {
-        await this.refreshGateway(gateway);
+        const features = await this.client.getGatewayFeatures(installationId, serial);
+        if (!this.running) {
+          return;
+        }
+        await this.storeFeatures(serial, features);
         refreshed += 1;
       } catch (err) {
+        if (!this.running) {
+          return;
+        }
         if (isAccountError(err)) {
           throw err;
         }
-        logger.warn(`Gateway ${gateway.serial} could not be read: ${err.message}`);
-        this.registry.setGatewayUnreachable(gateway.serial);
+        logger.warn(`Gateway ${serial} could not be read: ${err.message}`);
+        this.registry.setGatewayError(serial, err);
         if (!(err instanceof ViCareDeviceCommunicationError)) {
           failure ??= err;
         }
+      }
+      // Stopped while publishing.
+      if (!this.running) {
+        return;
       }
     }
     if (refreshed > 0) {
@@ -192,8 +251,8 @@ export class Poller {
     }
   }
 
-  async refreshGateway({ installationId, serial }) {
-    const features = await this.client.getGatewayFeatures(installationId, serial);
+  /** Keep the fresh features of a gateway, and publish what changed. */
+  async storeFeatures(serial, features) {
     if (this.registry.setGatewayFeatures(serial, features)) {
       await this.onNewDevices();
     }

@@ -21,11 +21,11 @@ async function flush() {
   }
 }
 
-async function setup(t, { override, intervalSeconds = 120 } = {}) {
+async function setup(t, { override, intervalSeconds = 120, overrideDiscovery = false } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 1_000_000;
   // The override only applies once the setup's own discovery is done.
-  let armed = false;
+  let armed = overrideDiscovery;
   const vicare = createFakeViCare({
     override: (request) => (armed ? override?.(request) : undefined),
   });
@@ -198,6 +198,54 @@ test('an error of every gateway is reported, and the refreshes go on', async (t)
   assert.equal(featureCalls(vicare).length, 2);
   await advance(240_000);
   assert.equal(featureCalls(vicare).length, 4);
+});
+
+test('a gateway that never answered hardly slows down the other one', async (t) => {
+  const HOUR = 3600 * 1000;
+  const offline = fixture('errors/gateway-offline');
+  const { vicare, poller, advance } = await setup(t, {
+    overrideDiscovery: true,
+    override: ({ url }) =>
+      url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 400, body: offline }
+        : undefined,
+  });
+  await poller.start();
+  const callsOf = (serial) =>
+    featureCalls(vicare).filter((r) => r.url.pathname.includes(serial)).length;
+  // Tried at each of the first refreshes: it may be starting, after a power cut.
+  for (let i = 0; i < 5; i += 1) {
+    await advance(poller.intervalMs());
+  }
+  assert.equal(callsOf(BOILER_GATEWAY), 5);
+
+  vicare.requests.length = 0;
+  let elapsed = 0;
+  while (elapsed < 24 * HOUR) {
+    elapsed += poller.intervalMs();
+    await advance(poller.intervalMs());
+  }
+  // 720 calls a day at 120 s for the account, whatever the silent gateway.
+  assert.ok(callsOf(HEATPUMP_GATEWAY) >= 690, `${callsOf(HEATPUMP_GATEWAY)} readings`);
+  assert.ok(callsOf(BOILER_GATEWAY) >= 20, `${callsOf(BOILER_GATEWAY)} tries`);
+  assert.ok(featureCalls(vicare).length <= 721, `${featureCalls(vicare).length} calls`);
+});
+
+test('a reading still pending when the loop stops changes nothing', async (t) => {
+  const answers = [];
+  const { gladys, poller, registry, advance } = await setup(t, {
+    override: () => new Promise((resolve) => answers.push(resolve)),
+  });
+  await poller.start();
+  await advance(240_000);
+  assert.equal(answers.length, 1);
+  poller.stop();
+  const states = registry.states().length;
+  const sent = gladys.states.length;
+  answers[0]({ status: 400, body: fixture('errors/gateway-offline') });
+  await advance(0);
+  assert.equal(registry.states().length, states);
+  assert.equal(gladys.states.length, sent);
 });
 
 test('refreshSoon merges the requests into one call per gateway, 15 s later', async (t) => {

@@ -43,6 +43,18 @@ export class ViCareClient {
   }
 
   /**
+   * Whether this client works with these credentials.
+   * @param {{ clientId: string, tokens: { access_token?: string, refresh_token?: string } }} credentials
+   */
+  uses({ clientId, tokens }) {
+    return (
+      this.clientId === clientId &&
+      this.tokens.access_token === tokens.access_token &&
+      this.tokens.refresh_token === tokens.refresh_token
+    );
+  }
+
+  /**
    * A valid access token, refreshed when it is about to expire. Concurrent
    * callers share the same refresh request.
    * @param {{ forceRefresh?: boolean }} [options]

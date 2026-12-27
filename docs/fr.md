@@ -177,7 +177,9 @@ Bon à savoir :
 - L'intégration lit toutes les données d'une passerelle en **un seul appel**.
   L'intervalle par défaut (120 s) consomme environ 720 appels par jour sur les
   1450 autorisés. Avec plusieurs passerelles, l'intervalle est multiplié par
-  leur nombre, pour rester dans le quota.
+  leur nombre, pour rester dans le quota. Une passerelle qui ne répond jamais
+  (une ancienne, encore présente dans votre compte) compte à peine : après
+  quelques essais, elle est lue environ une fois par heure.
 - Après une commande, la nouvelle valeur s'affiche tout de suite, puis
   l'appareil est relu une quinzaine de secondes plus tard pour confirmer.
 - Si le quota est épuisé, l'intégration se met en pause jusqu'à son
@@ -216,10 +218,13 @@ Bon à savoir :
   indiquée et augmentez l'intervalle de rafraîchissement.
 - **« … passerelle(s) … injoignable(s) »** : les appareils d'une passerelle hors
   ligne gardent leurs dernières valeurs, les autres continuent d'être mis à
-  jour. La passerelle est relue à chaque rafraîchissement, et ses appareils
-  sont mis à jour dès son retour. Une passerelle déjà hors ligne au démarrage
-  de l'intégration n'a d'ici là aucun appareil dans l'onglet Découverte, et
-  refuse les commandes.
+  jour. Ses appareils sont de nouveau mis à jour à son retour. Une passerelle
+  déjà hors ligne au démarrage de l'intégration n'a d'ici là aucun appareil dans
+  l'onglet Découverte, et refuse les commandes : cliquez sur **Tester la
+  connexion** pour l'essayer tout de suite.
+- **« Erreur de l'API ViCare pour … passerelle(s) »** : ViCare refuse la lecture
+  de ces passerelles, pour la raison donnée dans le message. Les autres
+  continuent d'être mises à jour.
 - **Coûts d'énergie beaucoup trop élevés dans Gladys** (intégration 1.1.0 ou
   plus ancienne) : les consommations du jour étaient comptées plusieurs fois.
   Après la mise à jour de l'intégration, ouvrez son onglet **Découverte** et
