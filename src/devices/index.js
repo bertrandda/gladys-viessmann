@@ -103,22 +103,24 @@ export class DeviceRegistry {
   }
 
   /**
-   * Store fresh features of a gateway (from a poll).
-   * @returns {boolean} Whether it is the first answer of this gateway: its
-   *   appliances just joined the devices, to publish to Gladys.
+   * Store fresh features of a gateway (from a poll). Appliances it did not
+   * report so far (gateway offline, appliance still starting) join the devices.
+   * @returns {boolean} Whether there are new devices, to publish to Gladys.
    */
   setGatewayFeatures(serial, features) {
     const gateway = this.gateways.get(serial);
     if (!gateway) {
       return false;
     }
-    const firstAnswer = !gateway.features;
     gateway.features = features;
     gateway.reachable = true;
-    if (firstAnswer) {
-      this.setUnits([...this.units, ...buildUnits(this.gladys, { gateways: [gateway] })]);
+    const added = buildUnits(this.gladys, { gateways: [gateway] }).filter(
+      (unit) => !this.has(unit.externalId),
+    );
+    if (added.length > 0) {
+      this.setUnits([...this.units, ...added]);
     }
-    return firstAnswer;
+    return added.length > 0;
   }
 
   /** This gateway could not be read: its last values are kept. */
@@ -145,12 +147,15 @@ export class DeviceRegistry {
   }
 
   /**
-   * Current states of every device, or of the devices of one gateway.
+   * Current states of every device, or of the devices of one gateway. Those of
+   * an unreachable gateway are left out: Gladys dates a state when it receives
+   * it, so an old value would enter the history as a fresh one.
    * @param {string} [gatewaySerial]
    */
   states(gatewaySerial) {
     return this.units
       .filter((unit) => !gatewaySerial || unit.target.gatewaySerial === gatewaySerial)
+      .filter((unit) => this.gateways.get(unit.target.gatewaySerial)?.reachable)
       .flatMap((unit) => unit.readStates(this.featuresOf(unit.target)));
   }
 

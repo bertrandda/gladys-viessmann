@@ -28,6 +28,9 @@ the notes of the version's GitHub Release.
 - A reconnection to Gladys during the start left two refresh loops running,
   doubling the API calls.
 - A gateway in error no longer keeps the other ones from being updated.
+- A command brought back to the value already in place (setpoint above the
+  maximum, for example) left the requested value on the dashboard for up to 30
+  minutes. The applied value now shows at once.
 
 ## [1.1.0] - 2026-10-16
 

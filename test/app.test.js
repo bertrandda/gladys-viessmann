@@ -278,6 +278,46 @@ test('a scan while a gateway is offline keeps its appliances', async (t) => {
   assert.equal(gladys.discoveredDevices.length, 6);
 });
 
+test('an appliance missing from the first answer of its gateway is found later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let booting = true;
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      booting && url.pathname.endsWith(`/gateways/${BOILER_GATEWAY}/features`)
+        ? { status: 200, body: { data: [] } }
+        : undefined,
+  });
+  await gladys.connect();
+  assert.equal(gladys.discoveredDevices.length, 3);
+
+  booting = false;
+  await advance(t, 2 * 120_000);
+  assert.equal(gladys.discoveredDevices.length, 6);
+  const dhw = gladys.externalIds('dhw', `${BOILER_GATEWAY}-0`);
+  assert.equal(gladys.lastState(dhw.feature('target-temperature')), 55);
+});
+
+test('the old values of an offline gateway are never sent as fresh ones', async (t) => {
+  let offline = false;
+  const body = fixture('errors/gateway-offline');
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      offline && url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 400, body }
+        : undefined,
+  });
+  await gladys.connect();
+  offline = true;
+  const sent = gladys.states.length;
+  gladys.emit('disconnected');
+  await gladys.connect();
+  const resent = gladys.states.slice(sent);
+  assert.ok(resent.length > 0);
+  assert.ok(resent.every((s) => !s.device_feature_external_id.includes(BOILER_GATEWAY)));
+});
+
 test('the status is not "connected" when no gateway can be reached', async (t) => {
   const body = fixture('errors/gateway-offline');
   const { gladys } = setup(t, {
@@ -325,6 +365,57 @@ test('a disconnection during the discovery starts no refresh loop', async (t) =>
   vicare.requests.length = 0;
   await advance(t, 10 * 120_000);
   assert.equal(vicare.requests.length, 0);
+});
+
+// Emit 'connected', and call `meanwhile` while the config is being read.
+async function connectWhileReadingConfig(gladys, meanwhile) {
+  const { getConfig } = gladys;
+  const reading = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  gladys.getConfig = async () => {
+    gladys.getConfig = getConfig;
+    const stored = await getConfig();
+    reading.resolve();
+    await answer.promise;
+    return stored;
+  };
+  const connecting = gladys.connect();
+  await reading.promise;
+  await meanwhile();
+  answer.resolve();
+  await connecting;
+}
+
+test('a scan during a reconnection skips neither the new config nor the status', async (t) => {
+  const { gladys } = setup(t, { config: linkedConfig() });
+  await gladys.connect();
+  gladys.emit('disconnected');
+  gladys.config.poll_interval = 600;
+  const reported = gladys.connectionStatuses.length;
+  await connectWhileReadingConfig(gladys, () => gladys.handlers.scanRequest());
+  // Gladys forgot the status when it restarted: it needs it again.
+  assert.deepEqual(gladys.connectionStatuses.slice(reported), [
+    { connected: true, message: undefined },
+  ]);
+  const content = await gladys.handlers['widget:heating_schedule']({
+    settings: { circuit: boilerCircuit(gladys) },
+  });
+  assert.equal(content.ttl_seconds, 600);
+});
+
+test('an account linked during a reconnection is not forgotten', async (t) => {
+  const { gladys } = setup(t, { config: { client_id: 'client-123' } });
+  await gladys.connect();
+  gladys.emit('disconnected');
+  await connectWhileReadingConfig(gladys, async () => {
+    const url = new URL(await gladys.handlers.oauthAuthorizeUrl('vicare_account', REDIRECT_URI));
+    await gladys.handlers.oauthCallback('vicare_account', {
+      code: 'abc',
+      state: url.searchParams.get('state'),
+      redirectUri: REDIRECT_URI,
+    });
+  });
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
 });
 
 // --- Dashboard widget ---------------------------------------------------------

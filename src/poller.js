@@ -36,8 +36,8 @@ export class Poller {
    * @param {number} options.intervalSeconds - Refresh interval for one gateway.
    * @param {(error: Error | null) => void} [options.onResult] - Outcome of every refresh.
    * @param {() => void} [options.onRefreshed] - Fresh features are in the registry.
-   * @param {() => Promise<void>} [options.onNewDevices] - A gateway answered for
-   *   the first time: the registry holds more devices.
+   * @param {() => Promise<void>} [options.onNewDevices] - A gateway reported new
+   *   appliances: the registry holds more devices.
    * @param {() => number} [options.now]
    */
   constructor({
@@ -238,12 +238,13 @@ export class Poller {
    * older than the heartbeat). A refused batch is not remembered, so it is
    * sent again next time.
    * @param {{ device_feature_external_id: string, state: number }[]} states
+   * @param {{ force?: boolean }} [options] - `force`: send unchanged values too.
    */
-  async publish(states) {
+  async publish(states, { force = false } = {}) {
     const now = this.now();
     const changed = states.filter(({ device_feature_external_id: id, state }) => {
       const last = this.lastPublished.get(id);
-      return !last || last.state !== state || now - last.at >= HEARTBEAT_MS;
+      return force || !last || last.state !== state || now - last.at >= HEARTBEAT_MS;
     });
     for (let i = 0; i < changed.length; i += MAX_STATES_PER_REQUEST) {
       const batch = changed.slice(i, i + MAX_STATES_PER_REQUEST);

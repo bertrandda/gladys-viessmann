@@ -66,6 +66,8 @@ export function registerHandlers(
   // Incremented by every stop: a start still waiting for ViCare compares it to
   // know that it was stopped or replaced meanwhile.
   let generation = 0;
+  // Incremented when Gladys comes or leaves.
+  let connection = 0;
   // The start in progress, if any.
   let initializing = null;
 
@@ -131,7 +133,7 @@ export function registerHandlers(
     return { ...inventory, unitCount: registry.units.length };
   }
 
-  /** A gateway answered for the first time since the start: publish its devices. */
+  /** A gateway reported appliances it did not so far: publish their devices. */
   async function publishNewDevices() {
     try {
       await gladys.publishDiscoveredDevices(registry.definitions());
@@ -241,13 +243,21 @@ export function registerHandlers(
   // --- Connection lifecycle ---------------------------------------------------
 
   gladys.on('connected', async () => {
-    const connectedAs = generation;
+    connection += 1;
+    const current = connection;
     try {
-      const stored = normalizeConfig(await gladys.getConfig());
-      // Disconnected again, or started by something else meanwhile.
-      if (connectedAs !== generation) {
-        return;
-      }
+      let stored;
+      let known;
+      do {
+        known = config;
+        stored = normalizeConfig(await gladys.getConfig());
+        // Gladys left again, or a newer connection takes care of the start.
+        if (current !== connection) {
+          return;
+        }
+        // Changed while it was read (account linked, new settings...): the
+        // answer may be older than what we know.
+      } while (config !== known);
       config = stored;
       // Gladys may have restarted: tell it the status again.
       lastStatus = null;
@@ -258,7 +268,10 @@ export function registerHandlers(
   });
 
   // Nothing to publish to while Gladys is away: spare the API quota.
-  gladys.on('disconnected', () => stopAll());
+  gladys.on('disconnected', () => {
+    connection += 1;
+    stopAll();
+  });
 
   // --- Account linking (manifest field `vicare_account`, type oauth2) --------
 
@@ -315,9 +328,10 @@ export function registerHandlers(
     }
     // An unknown appliance never triggers a discovery: Gladys' thermostat tries
     // a refused command again every minute, which would exhaust the API quota.
-    // The refresh loop finds the appliance as soon as its gateway answers.
-    if (!registry.has(device.external_id)) {
-      await initializing?.catch(() => {});
+    // The refresh loop finds the appliance as soon as its gateway reports it.
+    // Only wait for the start in progress, and for the one that may replace it.
+    while (initializing && !registry.has(device.external_id)) {
+      await initializing.catch(() => {});
     }
     if (!registry.has(device.external_id)) {
       throw new Error(COMMAND_ERRORS.notAvailable);
@@ -326,7 +340,9 @@ export function registerHandlers(
     logger.info(`Command ${feature.external_id} <- ${value}`);
     if (published !== undefined) {
       const states = [{ device_feature_external_id: feature.external_id, state: published }];
-      await (poller ? poller.publish(states) : gladys.publishStates(states));
+      // Even unchanged (value brought back within the limits...): Gladys shows
+      // the requested value until it receives the applied one.
+      await (poller ? poller.publish(states, { force: true }) : gladys.publishStates(states));
     }
     poller?.refreshSoon(gatewaySerial);
   });

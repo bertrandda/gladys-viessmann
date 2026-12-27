@@ -13,6 +13,15 @@ import {
   linkedConfig,
 } from './helpers/fakeViCare.js';
 
+const CIRCUIT_MODE = 'heating.circuits.0.operating.modes.active';
+
+/** Give the heat pump the modes of a Vitocal 111-S, 200 or 222-S. */
+function combinedModeOnly({ gateways }) {
+  const mode = gateways[HEATPUMP_GATEWAY].data.find((f) => f.feature === CIRCUIT_MODE);
+  mode.properties.value.value = 'dhwAndHeatingCooling';
+  mode.commands.setMode.params.mode.constraints.enum = ['dhw', 'dhwAndHeatingCooling', 'standby'];
+}
+
 async function setup(t, { prepare = () => {}, override } = {}) {
   const vicare = createFakeViCare({ override });
   prepare(vicare);
@@ -86,19 +95,7 @@ test('an unsupported thermostat mode is refused without calling ViCare', async (
 });
 
 test('Gladys starts again a heat pump that only has a combined heating mode', async (t) => {
-  const MODE = 'heating.circuits.0.operating.modes.active';
-  // The modes of a Vitocal 111-S, 200 or 222-S.
-  const { vicare, gladys, setValue } = await setup(t, {
-    prepare: ({ gateways }) => {
-      const mode = gateways[HEATPUMP_GATEWAY].data.find((f) => f.feature === MODE);
-      mode.properties.value.value = 'dhwAndHeatingCooling';
-      mode.commands.setMode.params.mode.constraints.enum = [
-        'dhw',
-        'dhwAndHeatingCooling',
-        'standby',
-      ];
-    },
-  });
+  const { vicare, gladys, setValue } = await setup(t, { prepare: combinedModeOnly });
   const circuit = `${HEATPUMP_GATEWAY}-0-0`;
   const mode = gladys.externalIds('heating-circuit', circuit).feature('mode');
   await setValue('heating-circuit', circuit, 'mode', THERMOSTAT_MODE.OFF);
@@ -112,6 +109,21 @@ test('Gladys starts again a heat pump that only has a combined heating mode', as
   // minute while the circuit reports another one.
   await gladys.handlers.scanRequest();
   assert.equal(gladys.lastState(mode), THERMOSTAT_MODE.HEATING);
+});
+
+test('the value applied is confirmed to Gladys even when it did not change', async (t) => {
+  const { gladys, setValue } = await setup(t, { prepare: combinedModeOnly });
+  const circuit = `${HEATPUMP_GATEWAY}-0-0`;
+  const ids = gladys.externalIds('heating-circuit', circuit);
+  const sent = gladys.states.length;
+  // Already heating, at 20 °C: the dashboard shows what the user asked for
+  // until the integration answers.
+  await setValue('heating-circuit', circuit, 'mode', THERMOSTAT_MODE.AUTO);
+  await setValue('heating-circuit', circuit, 'target-temperature', 20.4);
+  assert.deepEqual(gladys.states.slice(sent), [
+    { device_feature_external_id: ids.feature('mode'), state: THERMOSTAT_MODE.HEATING },
+    { device_feature_external_id: ids.feature('target-temperature'), state: 20 },
+  ]);
 });
 
 test('hot water setpoint, mode and one-time charge', async (t) => {
@@ -185,6 +197,40 @@ test('a command received while the integration starts waits for the appliances',
   assert.equal(vicare.commands().length, 1);
   // One discovery served both: the installations, then one call per gateway.
   assert.equal(vicare.apiRequests().length, 3 + 1);
+});
+
+test('a command waits for the start that replaced the one in progress', async (t) => {
+  const discovery = holdFirstDiscovery();
+  const replacement = holdFirstDiscovery();
+  let discoveries = 0;
+  const vicare = createFakeViCare({
+    override: (request) => {
+      if (request.url.pathname.endsWith('/equipment/installations')) {
+        discoveries += 1;
+      }
+      return (discoveries < 2 ? discovery : replacement).override(request);
+    },
+  });
+  const gladys = createFakeGladys({ config: linkedConfig() });
+  const app = registerHandlers(gladys, { fetch: vicare.fetch });
+  t.after(() => app.stop());
+  const connecting = gladys.connect();
+  await discovery.reached;
+  const ids = gladys.externalIds('dhw', `${HEATPUMP_GATEWAY}-0`);
+  const command = gladys.handlers.setValue(
+    { external_id: ids.device },
+    { external_id: ids.feature('target-temperature') },
+    48,
+  );
+  // Judged below: an early refusal must not be an unhandled rejection.
+  command.catch(() => {});
+  const scanning = gladys.handlers.scanRequest();
+  await replacement.reached;
+  discovery.release();
+  await connecting;
+  replacement.release();
+  await Promise.all([scanning, command]);
+  assert.equal(vicare.commands().length, 1);
 });
 
 test('a refused command is reported to Gladys and nothing is published', async (t) => {
