@@ -11,8 +11,9 @@ import {
   linkedConfig,
 } from './helpers/fakeViCare.js';
 
-async function setup(t) {
-  const vicare = createFakeViCare();
+async function setup(t, { prepare = () => {}, override } = {}) {
+  const vicare = createFakeViCare({ override });
+  prepare(vicare);
   const gladys = createFakeGladys({ config: linkedConfig() });
   const app = registerHandlers(gladys, { fetch: vicare.fetch });
   t.after(() => app.stop());
@@ -80,6 +81,35 @@ test('an unsupported thermostat mode is refused without calling ViCare', async (
     /not supported by this circuit \(ViCare modes: heating, standby\)/,
   );
   assert.deepEqual(vicare.commands(), []);
+});
+
+test('Gladys starts again a heat pump that only has a combined heating mode', async (t) => {
+  const MODE = 'heating.circuits.0.operating.modes.active';
+  // The modes of a Vitocal 111-S, 200 or 222-S.
+  const { vicare, gladys, setValue } = await setup(t, {
+    prepare: ({ gateways }) => {
+      const mode = gateways[HEATPUMP_GATEWAY].data.find((f) => f.feature === MODE);
+      mode.properties.value.value = 'dhwAndHeatingCooling';
+      mode.commands.setMode.params.mode.constraints.enum = [
+        'dhw',
+        'dhwAndHeatingCooling',
+        'standby',
+      ];
+    },
+  });
+  const circuit = `${HEATPUMP_GATEWAY}-0-0`;
+  const mode = gladys.externalIds('heating-circuit', circuit).feature('mode');
+  await setValue('heating-circuit', circuit, 'mode', THERMOSTAT_MODE.OFF);
+  assert.equal(gladys.lastState(mode), THERMOSTAT_MODE.OFF);
+  await setValue('heating-circuit', circuit, 'mode', THERMOSTAT_MODE.HEATING);
+  assert.deepEqual(
+    vicare.commands().map((c) => c.params.mode),
+    ['dhw', 'dhwAndHeatingCooling'],
+  );
+  // Read back as HEATING too: the Gladys thermostat writes its mode again every
+  // minute while the circuit reports another one.
+  await gladys.handlers.scanRequest();
+  assert.equal(gladys.lastState(mode), THERMOSTAT_MODE.HEATING);
 });
 
 test('hot water setpoint, mode and one-time charge', async (t) => {

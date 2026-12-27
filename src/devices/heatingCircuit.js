@@ -36,6 +36,9 @@ const prefix = ({ circuit }) => `heating.circuits.${circuit}`;
 const programFeature = (target, program) => `${prefix(target)}.operating.programs.${program}`;
 const activeProgram = (features, target) =>
   features.value(`${prefix(target)}.operating.programs.active`);
+const modeFeature = (target) => `${prefix(target)}.operating.modes.active`;
+const supportedModes = (features, target) =>
+  constraints(features.command(modeFeature(target), 'setMode'), 'mode').enum ?? [];
 
 function setpointCommand(features, target) {
   for (const program of [activeProgram(features, target), ...RANGE_PROGRAMS]) {
@@ -105,7 +108,7 @@ export const CIRCUIT_SPECS = [
   {
     key: 'mode',
     describe(features, target) {
-      const feature = `${prefix(target)}.operating.modes.active`;
+      const feature = modeFeature(target);
       if (circuitModeToGladys(features.value(feature)) === undefined) {
         return null;
       }
@@ -120,18 +123,18 @@ export const CIRCUIT_SPECS = [
       };
     },
     read: (features, target) =>
-      circuitModeToGladys(features.value(`${prefix(target)}.operating.modes.active`)),
+      circuitModeToGladys(features.value(modeFeature(target)), supportedModes(features, target)),
     async write(value, { features, target, run }) {
-      const feature = `${prefix(target)}.operating.modes.active`;
-      const supported = constraints(features.command(feature, 'setMode'), 'mode').enum ?? [];
+      const supported = supportedModes(features, target);
       const mode = circuitModeFromGladys(value, supported);
       if (!mode) {
         throw new Error(
           `Mode ${value} is not supported by this circuit (ViCare modes: ${supported.join(', ') || 'none'})`,
         );
       }
-      await run(feature, 'setMode', { mode });
-      return value;
+      await run(modeFeature(target), 'setMode', { mode });
+      // What the next refresh will read, which is not always the requested mode.
+      return circuitModeToGladys(mode, supported);
     },
   },
   {
