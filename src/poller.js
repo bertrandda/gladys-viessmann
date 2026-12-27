@@ -13,6 +13,7 @@ import {
   ViCareAuthError,
   ViCareDeviceCommunicationError,
   ViCareRateLimitError,
+  isAccountError,
 } from './vicare/errors.js';
 
 const logger = createLogger({ name: 'poller' });
@@ -35,6 +36,8 @@ export class Poller {
    * @param {number} options.intervalSeconds - Refresh interval for one gateway.
    * @param {(error: Error | null) => void} [options.onResult] - Outcome of every refresh.
    * @param {() => void} [options.onRefreshed] - Fresh features are in the registry.
+   * @param {() => Promise<void>} [options.onNewDevices] - A gateway answered for
+   *   the first time: the registry holds more devices.
    * @param {() => number} [options.now]
    */
   constructor({
@@ -44,6 +47,7 @@ export class Poller {
     intervalSeconds,
     onResult = () => {},
     onRefreshed = () => {},
+    onNewDevices = async () => {},
     now = Date.now,
   }) {
     this.gladys = gladys;
@@ -52,6 +56,7 @@ export class Poller {
     this.intervalSeconds = intervalSeconds;
     this.onResult = onResult;
     this.onRefreshed = onRefreshed;
+    this.onNewDevices = onNewDevices;
     this.now = now;
     this.running = false;
     this.timer = null;
@@ -102,17 +107,23 @@ export class Poller {
     if (!this.running) {
       return;
     }
-    let delay = this.intervalMs();
+    let failure = null;
     try {
-      for (const gateway of this.registry.gatewayList()) {
-        await this.refreshGateway(gateway);
-      }
-      this.onResult(null);
-      this.onRefreshed();
+      await this.refreshGateways(this.registry.gatewayList());
     } catch (err) {
-      delay = this.handleError(err);
+      failure = err;
     }
-    if (this.running && delay !== null) {
+    // Stopped meanwhile (Gladys gone, another account...): nothing to report.
+    if (!this.running) {
+      return;
+    }
+    let delay = this.intervalMs();
+    if (failure) {
+      delay = this.handleError(failure);
+    } else {
+      this.onResult(null);
+    }
+    if (delay !== null) {
       this.schedule(delay);
     }
   }
@@ -133,11 +144,11 @@ export class Poller {
       this.soonGateways.clear();
       const gateways = this.registry.gatewayList().filter((g) => serials.includes(g.serial));
       try {
-        for (const gateway of gateways) {
-          await this.refreshGateway(gateway);
-        }
-        this.onRefreshed();
+        await this.refreshGateways(gateways);
       } catch (err) {
+        if (!this.running) {
+          return;
+        }
         const delay = this.handleError(err);
         if (this.running && delay !== null) {
           this.schedule(Math.max(delay, this.intervalMs()));
@@ -146,17 +157,45 @@ export class Poller {
     }, REFRESH_AFTER_COMMAND_MS);
   }
 
-  async refreshGateway({ installationId, serial }) {
-    try {
-      const features = await this.client.getGatewayFeatures(installationId, serial);
-      this.registry.setGatewayFeatures(serial, features);
-    } catch (err) {
-      // An offline gateway keeps its last values; the others carry on.
-      if (err instanceof ViCareDeviceCommunicationError) {
-        logger.warn(`Gateway ${serial} unreachable: ${err.message}`);
+  /**
+   * Read gateways in turn. One that cannot be read keeps its last values and
+   * does not hold back the next ones. Throws when the whole account is refused
+   * (dead token, exhausted quota), or when no gateway could be read and not
+   * because they are offline: the API itself is failing.
+   * @param {{ installationId: number | string, serial: string }[]} gateways
+   */
+  async refreshGateways(gateways) {
+    let refreshed = 0;
+    let failure = null;
+    for (const gateway of gateways) {
+      if (!this.running) {
         return;
       }
-      throw err;
+      try {
+        await this.refreshGateway(gateway);
+        refreshed += 1;
+      } catch (err) {
+        if (isAccountError(err)) {
+          throw err;
+        }
+        logger.warn(`Gateway ${gateway.serial} could not be read: ${err.message}`);
+        this.registry.setGatewayUnreachable(gateway.serial);
+        if (!(err instanceof ViCareDeviceCommunicationError)) {
+          failure ??= err;
+        }
+      }
+    }
+    if (refreshed > 0) {
+      this.onRefreshed();
+    } else if (failure) {
+      throw failure;
+    }
+  }
+
+  async refreshGateway({ installationId, serial }) {
+    const features = await this.client.getGatewayFeatures(installationId, serial);
+    if (this.registry.setGatewayFeatures(serial, features)) {
+      await this.onNewDevices();
     }
     await this.publish(this.registry.states(serial));
   }

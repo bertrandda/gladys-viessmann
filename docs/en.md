@@ -70,6 +70,10 @@ and secondary circuits on heat pumps), burner and compressor (running, number
 of starts, operating hours), today's gas consumption (m³ or kWh depending on
 the model) and power consumption (kWh).
 
+Today's consumptions are counters starting again from 0 every day. They are
+there to be displayed and used in scenes: the energy costs of Gladys do not
+include them.
+
 ### Mode mapping
 
 Heating circuit mode:
@@ -79,7 +83,11 @@ Heating circuit mode:
 | `standby`, `dhw` (hot water only)                           | Off         |
 | `heating`, `dhwAndHeating`, `forcedNormal`, `forcedReduced` | Heating     |
 | `cooling`                                                   | Cooling     |
-| `heatingCooling`, `dhwAndHeatingCooling`                    | Auto        |
+| `heatingCooling`, `dhwAndHeatingCooling`                    | Auto (\*)   |
+
+(\*) Some heat pumps (Vitocal 111-S, 200 and 222-S for example) have no
+heating-only mode: `dhwAndHeatingCooling` is their only way to heat. On these,
+it shows as **Heating**, and choosing Heating or Auto in Gladys selects it.
 
 Turning a circuit **off** from Gladys picks `dhw` when the appliance supports
 it: heating stops but hot water keeps being produced. Hot water has its own
@@ -189,6 +197,13 @@ Good to know:
   again. Changing the client ID also requires connecting again.
 - **"ViCare API daily quota reached"**: wait for the time shown and raise the
   refresh interval.
-- **A gateway is offline**: its devices keep their last values, the others
-  keep being updated.
+- **"… gateway(s) unreachable"**: the devices of an offline gateway keep their
+  last values, the others keep being updated. The gateway is read again at
+  every refresh, and its devices are updated as soon as it is back online. A
+  gateway that was already offline when the integration started has no device
+  in the Discovery tab until then, and refuses commands.
+- **Energy costs far too high in Gladys** (integration 1.1.0 or older): today's
+  consumptions were counted several times. After updating the integration, open
+  its **Discovery** tab and click **Update** on the boiler or heat pump. Its
+  history is kept, and the wrong costs are removed.
 - The integration logs detail every error. They never contain your tokens.

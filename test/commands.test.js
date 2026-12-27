@@ -8,6 +8,8 @@ import {
   BOILER_GATEWAY,
   HEATPUMP_GATEWAY,
   createFakeViCare,
+  fixture,
+  holdFirstDiscovery,
   linkedConfig,
 } from './helpers/fakeViCare.js';
 
@@ -145,11 +147,44 @@ test('read-only features have no command', async (t) => {
   );
 });
 
-test('a command for an unknown device triggers a discovery, then fails cleanly', async (t) => {
-  const { vicare, setValue } = await setup(t);
+test('commands for an appliance behind an offline gateway cost no API call', async (t) => {
+  const offline = fixture('errors/gateway-offline');
+  const { vicare, setValue } = await setup(t, {
+    override: ({ url }) =>
+      url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 400, body: offline }
+        : undefined,
+  });
   const before = vicare.apiRequests().length;
-  await assert.rejects(setValue('dhw', 'unknown-0', 'boost', 1), /No command/);
-  assert.equal(vicare.apiRequests().length, before + 3);
+  // The Gladys thermostat tries a refused command again every minute.
+  for (let minute = 0; minute < 60; minute += 1) {
+    await assert.rejects(
+      setValue('heating-circuit', `${BOILER_GATEWAY}-0-0`, 'target-temperature', 20),
+      /has not answered yet.*n'a pas encore répondu/,
+    );
+  }
+  assert.equal(vicare.apiRequests().length, before);
+});
+
+test('a command received while the integration starts waits for the appliances', async (t) => {
+  const discovery = holdFirstDiscovery();
+  const vicare = createFakeViCare({ override: discovery.override });
+  const gladys = createFakeGladys({ config: linkedConfig() });
+  const app = registerHandlers(gladys, { fetch: vicare.fetch });
+  t.after(() => app.stop());
+  const connecting = gladys.connect();
+  await discovery.reached;
+  const ids = gladys.externalIds('dhw', `${HEATPUMP_GATEWAY}-0`);
+  const command = gladys.handlers.setValue(
+    { external_id: ids.device },
+    { external_id: ids.feature('target-temperature') },
+    48,
+  );
+  discovery.release();
+  await Promise.all([connecting, command]);
+  assert.equal(vicare.commands().length, 1);
+  // One discovery served both: the installations, then one call per gateway.
+  assert.equal(vicare.apiRequests().length, 3 + 1);
 });
 
 test('a refused command is reported to Gladys and nothing is published', async (t) => {

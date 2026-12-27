@@ -19,11 +19,13 @@ import { CLEARED_TOKENS, normalizeConfig, tokensOf } from './config.js';
 import { DeviceRegistry } from './devices/index.js';
 import { discoverInventory } from './inventory.js';
 import {
+  COMMAND_ERRORS,
   MESSAGES,
   OAUTH_ERRORS,
   WIDGET_MESSAGES,
   curveSetMessage,
   errorMessage,
+  unreachableMessage,
 } from './messages.js';
 import { Poller } from './poller.js';
 import { ViCareClient } from './vicare/client.js';
@@ -61,6 +63,11 @@ export function registerHandlers(
   let poller = null;
   let retryTimer = null;
   let lastStatus = null;
+  // Incremented by every stop: a start still waiting for ViCare compares it to
+  // know that it was stopped or replaced meanwhile.
+  let generation = 0;
+  // The start in progress, if any.
+  let initializing = null;
 
   // --- Helpers ----------------------------------------------------------------
 
@@ -77,6 +84,15 @@ export function registerHandlers(
       lastStatus = null;
       logger.warn('Could not report the connection status', err.message);
     }
+  }
+
+  /** ViCare answers: connected, unless no gateway can be reached. */
+  function reportConnected() {
+    const { unreachable, total } = registry.reachability();
+    if (unreachable === 0) {
+      return reportStatus(true);
+    }
+    return reportStatus(unreachable < total, unreachableMessage({ unreachable, total }));
   }
 
   function readiness() {
@@ -101,13 +117,28 @@ export function registerHandlers(
 
   /** Read the appliances and publish the Gladys devices. */
   async function discover() {
+    const startedAs = generation;
     const inventory = await discoverInventory(client);
-    registry.update(inventory);
-    await gladys.publishDiscoveredDevices(registry.definitions());
-    logger.info(
-      `${registry.units.length} device(s) published for ${inventory.gateways.length} gateway(s)`,
-    );
+    // Stopped or restarted meanwhile, maybe for another account: the registry
+    // belongs to the newer start.
+    if (startedAs === generation) {
+      registry.update(inventory);
+      await gladys.publishDiscoveredDevices(registry.definitions());
+      logger.info(
+        `${registry.units.length} device(s) published for ${inventory.gateways.length} gateway(s)`,
+      );
+    }
     return { ...inventory, unitCount: registry.units.length };
+  }
+
+  /** A gateway answered for the first time since the start: publish its devices. */
+  async function publishNewDevices() {
+    try {
+      await gladys.publishDiscoveredDevices(registry.definitions());
+    } catch (err) {
+      // Only the Discovery screen misses them, until the next scan.
+      logger.warn('Could not publish the new devices', err.message);
+    }
   }
 
   /** Ask the open dashboards to read the widget again. */
@@ -120,27 +151,57 @@ export function registerHandlers(
   }
 
   function stopAll() {
+    generation += 1;
     poller?.stop();
     poller = null;
     clearTimeout(retryTimer);
     retryTimer = null;
   }
 
-  /** Discover, then poll. Throws when the discovery fails. */
-  async function initialize() {
+  /**
+   * Discover, then poll. Throws when the discovery fails, once the failure is
+   * reported and the next try scheduled.
+   */
+  function initialize() {
     stopAll();
-    const result = await discover();
+    const run = discoverAndPoll(generation).finally(() => {
+      if (initializing === run) {
+        initializing = null;
+      }
+    });
+    initializing = run;
+    return run;
+  }
+
+  async function discoverAndPoll(startedAs) {
+    let result;
+    try {
+      result = await discover();
+    } catch (err) {
+      if (startedAs === generation) {
+        await initializationFailed(err);
+      }
+      throw err;
+    }
+    // Gladys left, or another start took over during the discovery: a second
+    // loop would run next to the other one, and nothing would ever stop it.
+    if (startedAs !== generation) {
+      return result;
+    }
     poller = new Poller({
       gladys,
       client,
       registry,
       intervalSeconds: config.poll_interval,
       now,
-      onResult: (err) => reportStatus(!err, err ? errorMessage(err) : undefined),
+      onResult: (err) => (err ? reportStatus(false, errorMessage(err)) : reportConnected()),
       onRefreshed: refreshWidget,
+      onNewDevices: publishNewDevices,
     });
     await poller.start();
-    await reportStatus(true);
+    if (startedAs === generation) {
+      await reportConnected();
+    }
     return result;
   }
 
@@ -158,31 +219,36 @@ export function registerHandlers(
     }
     try {
       await initialize();
-    } catch (err) {
-      await initializationFailed(err);
+    } catch {
+      // Already reported, and retried later (initializationFailed).
     }
   }
 
   /** Report a failed initialization and retry later, unless the user must act. */
   async function initializationFailed(err) {
     logger.error('Initialization failed', err.message);
-    await reportStatus(false, errorMessage(err));
-    if (err instanceof ViCareAuthError) {
-      return;
+    if (!(err instanceof ViCareAuthError)) {
+      const delay =
+        err instanceof ViCareRateLimitError
+          ? Math.max(err.resetAt - now() + RATE_LIMIT_MARGIN_MS, RETRY_DELAY_MS)
+          : RETRY_DELAY_MS;
+      clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => start(), delay);
     }
-    const delay =
-      err instanceof ViCareRateLimitError
-        ? Math.max(err.resetAt - now() + RATE_LIMIT_MARGIN_MS, RETRY_DELAY_MS)
-        : RETRY_DELAY_MS;
-    clearTimeout(retryTimer);
-    retryTimer = setTimeout(() => start(), delay);
+    await reportStatus(false, errorMessage(err));
   }
 
   // --- Connection lifecycle ---------------------------------------------------
 
   gladys.on('connected', async () => {
+    const connectedAs = generation;
     try {
-      config = normalizeConfig(await gladys.getConfig());
+      const stored = normalizeConfig(await gladys.getConfig());
+      // Disconnected again, or started by something else meanwhile.
+      if (connectedAs !== generation) {
+        return;
+      }
+      config = stored;
       // Gladys may have restarted: tell it the status again.
       lastStatus = null;
       await start();
@@ -240,15 +306,21 @@ export function registerHandlers(
       return;
     }
     await discover();
-    await poller.publish(registry.states());
+    await poller?.publish(registry.states());
   });
 
   gladys.onSetValue(async (device, feature, value) => {
     if (readiness() !== 'ok') {
       throw new Error('No ViCare account linked');
     }
+    // An unknown appliance never triggers a discovery: Gladys' thermostat tries
+    // a refused command again every minute, which would exhaust the API quota.
+    // The refresh loop finds the appliance as soon as its gateway answers.
     if (!registry.has(device.external_id)) {
-      await discover();
+      await initializing?.catch(() => {});
+    }
+    if (!registry.has(device.external_id)) {
+      throw new Error(COMMAND_ERRORS.notAvailable);
     }
     const { gatewaySerial, published } = await registry.setValue(device, feature, value, client);
     logger.info(`Command ${feature.external_id} <- ${value}`);
@@ -354,15 +426,10 @@ export function registerHandlers(
       discover: async () => {
         if (!poller) {
           // Not running yet (failed start): a successful test starts it.
-          try {
-            return await initialize();
-          } catch (err) {
-            await initializationFailed(err);
-            throw err;
-          }
+          return initialize();
         }
         const result = await discover();
-        await poller.publish(registry.states());
+        await poller?.publish(registry.states());
         return result;
       },
     }),

@@ -50,19 +50,34 @@ export class DeviceRegistry {
     this.gladys = gladys;
     this.units = [];
     this.byExternalId = new Map();
-    // Gateway serial -> { installationId, serial, features }
+    // Gateway serial -> { installationId, serial, devices, features, reachable }.
+    // `features` stays null until the gateway answered once.
     this.gateways = new Map();
   }
 
-  /** Replace the inventory (after a discovery). */
+  /**
+   * Replace the inventory (after a discovery). A gateway that did not answer
+   * is kept, so the poller finds it when it comes back; if it answered before,
+   * its appliances and last values stay too.
+   */
   update(inventory) {
-    this.units = buildUnits(this.gladys, inventory);
-    this.byExternalId = new Map(this.units.map((unit) => [unit.externalId, unit]));
+    const previous = this.gateways;
     this.gateways = new Map(
-      inventory.gateways
-        .filter((gateway) => gateway.features)
-        .map((gateway) => [gateway.serial, { ...gateway }]),
+      inventory.gateways.map((gateway) => [
+        gateway.serial,
+        {
+          ...gateway,
+          features: gateway.features ?? previous.get(gateway.serial)?.features ?? null,
+          reachable: Boolean(gateway.features),
+        },
+      ]),
     );
+    this.setUnits(buildUnits(this.gladys, { gateways: [...this.gateways.values()] }));
+  }
+
+  setUnits(units) {
+    this.units = units;
+    this.byExternalId = new Map(units.map((unit) => [unit.externalId, unit]));
   }
 
   /** The `publishDiscoveredDevices` payload. */
@@ -87,12 +102,40 @@ export class DeviceRegistry {
     }));
   }
 
-  /** Store fresh features of a gateway (from a poll). */
+  /**
+   * Store fresh features of a gateway (from a poll).
+   * @returns {boolean} Whether it is the first answer of this gateway: its
+   *   appliances just joined the devices, to publish to Gladys.
+   */
   setGatewayFeatures(serial, features) {
     const gateway = this.gateways.get(serial);
-    if (gateway) {
-      gateway.features = features;
+    if (!gateway) {
+      return false;
     }
+    const firstAnswer = !gateway.features;
+    gateway.features = features;
+    gateway.reachable = true;
+    if (firstAnswer) {
+      this.setUnits([...this.units, ...buildUnits(this.gladys, { gateways: [gateway] })]);
+    }
+    return firstAnswer;
+  }
+
+  /** This gateway could not be read: its last values are kept. */
+  setGatewayUnreachable(serial) {
+    const gateway = this.gateways.get(serial);
+    if (gateway) {
+      gateway.reachable = false;
+    }
+  }
+
+  /** Number of gateways, and how many of them did not answer last time. */
+  reachability() {
+    const gateways = [...this.gateways.values()];
+    return {
+      total: gateways.length,
+      unreachable: gateways.filter((gateway) => !gateway.reachable).length,
+    };
   }
 
   /** Latest features of the appliance a unit belongs to. */

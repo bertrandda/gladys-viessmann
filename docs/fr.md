@@ -77,16 +77,25 @@ chaleur), brûleur et compresseur (en marche, nombre de démarrages, heures de
 fonctionnement), consommations du jour en gaz (m³ ou kWh selon le modèle) et
 en électricité (kWh).
 
+Les consommations du jour sont des compteurs qui repartent de 0 chaque jour.
+Elles servent à l'affichage et aux scènes : les coûts d'énergie de Gladys ne
+les prennent pas en compte.
+
 ### Correspondance des modes
 
 Mode d'un circuit de chauffage :
 
-| Mode ViCare                                                 | Mode Gladys     |
-| ----------------------------------------------------------- | --------------- |
-| `standby`, `dhw` (eau chaude seule)                         | Arrêt           |
-| `heating`, `dhwAndHeating`, `forcedNormal`, `forcedReduced` | Chauffage       |
-| `cooling`                                                   | Refroidissement |
-| `heatingCooling`, `dhwAndHeatingCooling`                    | Automatique     |
+| Mode ViCare                                                 | Mode Gladys      |
+| ----------------------------------------------------------- | ---------------- |
+| `standby`, `dhw` (eau chaude seule)                         | Arrêt            |
+| `heating`, `dhwAndHeating`, `forcedNormal`, `forcedReduced` | Chauffage        |
+| `cooling`                                                   | Refroidissement  |
+| `heatingCooling`, `dhwAndHeatingCooling`                    | Automatique (\*) |
+
+(\*) Certaines pompes à chaleur (Vitocal 111-S, 200 et 222-S par exemple)
+n'ont pas de mode chauffage seul : `dhwAndHeatingCooling` est leur seule façon
+de chauffer. Sur celles-ci, il s'affiche **Chauffage**, et choisir Chauffage ou
+Automatique dans Gladys le sélectionne.
 
 Mettre un circuit à l'**arrêt** depuis Gladys choisit `dhw` quand l'appareil
 le permet : le chauffage s'arrête mais l'eau chaude continue d'être produite.
@@ -205,7 +214,16 @@ Bon à savoir :
   reconnecter.
 - **« Quota journalier de l'API ViCare atteint »** : patientez jusqu'à l'heure
   indiquée et augmentez l'intervalle de rafraîchissement.
-- **Une passerelle hors ligne** : ses appareils gardent leurs dernières
-  valeurs, les autres continuent d'être mis à jour.
+- **« … passerelle(s) … injoignable(s) »** : les appareils d'une passerelle hors
+  ligne gardent leurs dernières valeurs, les autres continuent d'être mis à
+  jour. La passerelle est relue à chaque rafraîchissement, et ses appareils
+  sont mis à jour dès son retour. Une passerelle déjà hors ligne au démarrage
+  de l'intégration n'a d'ici là aucun appareil dans l'onglet Découverte, et
+  refuse les commandes.
+- **Coûts d'énergie beaucoup trop élevés dans Gladys** (intégration 1.1.0 ou
+  plus ancienne) : les consommations du jour étaient comptées plusieurs fois.
+  Après la mise à jour de l'intégration, ouvrez son onglet **Découverte** et
+  cliquez sur **Mettre à jour** sur la chaudière ou la pompe à chaleur. Son
+  historique est conservé, et les coûts erronés sont supprimés.
 - Les logs de l'intégration détaillent chaque erreur. Ils ne contiennent
   jamais vos tokens.

@@ -9,6 +9,7 @@ import {
   HEATPUMP_GATEWAY,
   createFakeViCare,
   fixture,
+  holdFirstDiscovery,
   linkedConfig,
 } from './helpers/fakeViCare.js';
 
@@ -187,6 +188,19 @@ test('creating a device in Gladys re-sends its states', async (t) => {
   assert.ok(resent.every((s) => s.device_feature_external_id.startsWith(`${dhw}:`)));
 });
 
+test('a gateway in error at start-up does not hide the other one', async (t) => {
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 500, body: { statusCode: 500, message: 'Internal server error' } }
+        : undefined,
+  });
+  await gladys.connect();
+  assert.equal(gladys.discoveredDevices.length, 3);
+  assert.equal(gladys.lastStatus().connected, true);
+});
+
 test('a failed start is retried later, even after a failed test', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let down = true;
@@ -210,6 +224,107 @@ test('a failed start is retried later, even after a failed test', async (t) => {
   assert.equal(vicare.apiRequests().length, calls + 3);
   assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
   assert.equal(gladys.discoveredDevices.length, 6);
+});
+
+// Fire the timers up to `ms` later, and let the work they started complete.
+async function advance(t, ms) {
+  t.mock.timers.tick(ms);
+  for (let i = 0; i < 80; i += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+const featureCalls = (vicare) =>
+  vicare.requests.filter((r) => r.url.pathname.endsWith('/features'));
+
+test('a gateway offline at start-up is found when it comes back', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let offline = true;
+  const body = fixture('errors/gateway-offline');
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      offline && url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 400, body }
+        : undefined,
+  });
+  await gladys.connect();
+  assert.equal(gladys.discoveredDevices.length, 3);
+  assert.equal(gladys.lastStatus().connected, true);
+  assert.match(gladys.lastStatus().message.en, /^1 of 2 gateway\(s\) unreachable/);
+  assert.match(gladys.lastStatus().message.fr, /^1 passerelle\(s\) sur 2 injoignable\(s\)/);
+
+  offline = false;
+  await advance(t, 2 * 120_000);
+  assert.equal(gladys.discoveredDevices.length, 6);
+  const dhw = gladys.externalIds('dhw', `${BOILER_GATEWAY}-0`);
+  assert.equal(gladys.lastState(dhw.feature('target-temperature')), 55);
+  assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
+});
+
+test('a scan while a gateway is offline keeps its appliances', async (t) => {
+  let offline = false;
+  const body = fixture('errors/gateway-offline');
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      offline && url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 400, body }
+        : undefined,
+  });
+  await gladys.connect();
+  offline = true;
+  await gladys.handlers.scanRequest();
+  assert.equal(gladys.discoveredDevices.length, 6);
+});
+
+test('the status is not "connected" when no gateway can be reached', async (t) => {
+  const body = fixture('errors/gateway-offline');
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) => (url.pathname.endsWith('/features') ? { status: 400, body } : undefined),
+  });
+  await gladys.connect();
+  assert.equal(gladys.lastStatus().connected, false);
+  assert.match(gladys.lastStatus().message.en, /^2 of 2 gateway\(s\) unreachable/);
+});
+
+test('a reconnection during the discovery leaves a single refresh loop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const discovery = holdFirstDiscovery();
+  const { vicare, gladys } = setup(t, {
+    config: linkedConfig(),
+    override: discovery.override,
+  });
+  const first = gladys.connect();
+  await discovery.reached;
+  gladys.emit('disconnected');
+  await gladys.connect();
+  discovery.release();
+  await first;
+
+  vicare.requests.length = 0;
+  await advance(t, 2 * 120_000);
+  // One call per gateway and per interval.
+  assert.equal(featureCalls(vicare).length, 2);
+});
+
+test('a disconnection during the discovery starts no refresh loop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const discovery = holdFirstDiscovery();
+  const { vicare, gladys } = setup(t, {
+    config: linkedConfig(),
+    override: discovery.override,
+  });
+  const connecting = gladys.connect();
+  await discovery.reached;
+  gladys.emit('disconnected');
+  discovery.release();
+  await connecting;
+
+  vicare.requests.length = 0;
+  await advance(t, 10 * 120_000);
+  assert.equal(vicare.requests.length, 0);
 });
 
 // --- Dashboard widget ---------------------------------------------------------

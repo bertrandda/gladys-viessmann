@@ -173,6 +173,33 @@ test('an offline gateway does not stop the other one', async (t) => {
   assert.equal(featureCalls(vicare).length, 2);
 });
 
+test('a gateway in error does not hold back the next one', async (t) => {
+  const { vicare, gladys, poller, advance, results } = await setup(t, {
+    override: ({ url }) =>
+      url.pathname.includes(`/gateways/${BOILER_GATEWAY}/`)
+        ? { status: 500, body: { statusCode: 500, message: 'Internal server error' } }
+        : undefined,
+  });
+  await poller.start();
+  vicare.setProperty(HEATPUMP_GATEWAY, '0', 'heating.dhw.temperature.main', 'value', 50);
+  await advance(240_000);
+  const dhw = gladys.externalIds('dhw', `${HEATPUMP_GATEWAY}-0`);
+  assert.equal(gladys.lastState(dhw.feature('target-temperature')), 50);
+  assert.deepEqual(results, [null]);
+});
+
+test('an error of every gateway is reported, and the refreshes go on', async (t) => {
+  const { vicare, poller, advance, results } = await setup(t, {
+    override: () => ({ status: 503, body: { statusCode: 503, message: 'Unavailable' } }),
+  });
+  await poller.start();
+  await advance(240_000);
+  assert.match(results[0].message, /Unavailable/);
+  assert.equal(featureCalls(vicare).length, 2);
+  await advance(240_000);
+  assert.equal(featureCalls(vicare).length, 4);
+});
+
 test('refreshSoon merges the requests into one call per gateway, 15 s later', async (t) => {
   const { vicare, poller, advance } = await setup(t, { intervalSeconds: 3600 });
   await poller.start();

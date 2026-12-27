@@ -19,6 +19,18 @@ export const MESSAGES = {
   },
 };
 
+// Some gateways do not answer: the account works, their appliances do not.
+export function unreachableMessage({ unreachable, total }) {
+  return {
+    en:
+      `${unreachable} of ${total} gateway(s) unreachable: their appliances keep their last ` +
+      'values, and are updated again as soon as the gateway is back online.',
+    fr:
+      `${unreachable} passerelle(s) sur ${total} injoignable(s) : leurs appareils gardent leurs ` +
+      'dernières valeurs, et seront mis à jour dès le retour de la passerelle.',
+  };
+}
+
 // Errors of the Connect flow: a thrown error carries a single string, so it
 // holds both languages.
 export const OAUTH_ERRORS = {
@@ -28,6 +40,13 @@ export const OAUTH_ERRORS = {
   unknownAuthorization:
     'Unknown or expired authorization: click Connect again. / ' +
     'Autorisation inconnue ou expirée : cliquez à nouveau sur Connecter.',
+};
+
+// Errors of the commands, in both languages for the same reason.
+export const COMMAND_ERRORS = {
+  notAvailable:
+    'This appliance has not answered yet (gateway offline or integration starting): try again later. / ' +
+    "Cet appareil n'a pas encore répondu (passerelle hors ligne ou intégration en cours de démarrage) : réessayez plus tard.",
 };
 
 // Answers of the heating schedule widget (src/widgets/heatingSchedule.js).
