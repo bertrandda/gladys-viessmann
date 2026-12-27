@@ -72,12 +72,8 @@ export class DeviceRegistry {
         },
       ]),
     );
-    this.setUnits(buildUnits(this.gladys, { gateways: [...this.gateways.values()] }));
-  }
-
-  setUnits(units) {
-    this.units = units;
-    this.byExternalId = new Map(units.map((unit) => [unit.externalId, unit]));
+    this.units = buildUnits(this.gladys, { gateways: [...this.gateways.values()] });
+    this.byExternalId = new Map(this.units.map((unit) => [unit.externalId, unit]));
   }
 
   /** The `publishDiscoveredDevices` payload. */
@@ -104,9 +100,9 @@ export class DeviceRegistry {
   }
 
   /**
-   * Store fresh features of a gateway (from a poll). Appliances it did not
-   * report so far (gateway offline, appliance still starting) join the devices.
-   * @returns {boolean} Whether there are new devices, to publish to Gladys.
+   * Store fresh features of a gateway (from a poll). What it did not report so
+   * far (gateway offline, appliance still starting) joins the devices.
+   * @returns {boolean} Whether the devices changed, to publish them to Gladys.
    */
   setGatewayFeatures(serial, features) {
     const gateway = this.gateways.get(serial);
@@ -115,13 +111,19 @@ export class DeviceRegistry {
     }
     gateway.features = features;
     gateway.error = null;
-    const added = buildUnits(this.gladys, { gateways: [gateway] }).filter(
-      (unit) => !this.has(unit.externalId),
-    );
-    if (added.length > 0) {
-      this.setUnits([...this.units, ...added]);
+    let changed = false;
+    for (const fresh of buildUnits(this.gladys, { gateways: [gateway] })) {
+      const known = this.unit(fresh.externalId);
+      const unit = known?.completedWith(fresh) ?? fresh;
+      if (unit !== known) {
+        this.byExternalId.set(unit.externalId, unit);
+        changed = true;
+      }
     }
-    return added.length > 0;
+    if (changed) {
+      this.units = [...this.byExternalId.values()];
+    }
+    return changed;
   }
 
   /** This gateway could not be read: its last values are kept. */

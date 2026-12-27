@@ -139,6 +139,42 @@ test('the quota error pauses the refreshes until the quota renews', async (t) =>
   assert.equal(results.at(-1), null);
 });
 
+test('a successful reading after a command ends the pause of a quota error', async (t) => {
+  let limited = true;
+  const body = { ...fixture('errors/rate-limit') };
+  // One hour after the first refresh.
+  body.extendedPayload = {
+    ...body.extendedPayload,
+    limitReset: 1_000_000 + 240_000 + 3600 * 1000,
+  };
+  const { vicare, poller, advance, results } = await setup(t, {
+    override: ({ url }) =>
+      limited && url.pathname.endsWith('/features') ? { status: 429, body } : undefined,
+  });
+  await poller.start();
+  await advance(240_000);
+  assert.ok(results[0] instanceof ViCareRateLimitError);
+
+  limited = false;
+  poller.refreshSoon(HEATPUMP_GATEWAY);
+  await advance(15_000);
+  assert.equal(results.at(-1), null);
+  const calls = featureCalls(vicare).length;
+  await advance(240_000);
+  assert.equal(featureCalls(vicare).length, calls + 2);
+});
+
+test('readings after commands do not put off the regular refreshes', async (t) => {
+  const { vicare, poller, advance } = await setup(t);
+  await poller.start();
+  for (let i = 0; i < 8; i += 1) {
+    poller.refreshSoon(HEATPUMP_GATEWAY);
+    await advance(30_000);
+  }
+  const boiler = featureCalls(vicare).filter((r) => r.url.pathname.includes(BOILER_GATEWAY));
+  assert.equal(boiler.length, 1);
+});
+
 test('an authorization error stops the refreshes', async (t) => {
   const { vicare, poller, advance, results } = await setup(t, {
     override: ({ url }) => {

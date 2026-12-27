@@ -66,6 +66,7 @@ export function registerHandlers(
   let poller = null;
   let retryTimer = null;
   let lastStatus = null;
+  let statusSending = Promise.resolve();
   // Incremented by every stop: a start still waiting for ViCare compares it to
   // know that it was stopped or replaced meanwhile.
   let generation = 0;
@@ -73,21 +74,36 @@ export function registerHandlers(
   let connection = 0;
   // The start in progress, if any.
   let initializing = null;
+  // The discovery in progress next to the refresh loop, if any.
+  let rediscovering = null;
   let lastDiscoveryAt = 0;
 
   // --- Helpers ----------------------------------------------------------------
 
-  /** Connection status of the Configuration screen, sent only when it changes. */
-  async function reportStatus(connected, message) {
+  /**
+   * Connection status of the Configuration screen, sent only when it changes.
+   * One request at a time: Gladys keeps the last one it receives.
+   */
+  function reportStatus(connected, message) {
     const key = JSON.stringify([connected, message ?? null]);
-    if (key === lastStatus) {
+    if (key !== lastStatus) {
+      lastStatus = key;
+      statusSending = statusSending.then(() => sendStatus(key, connected, message));
+    }
+    return statusSending;
+  }
+
+  async function sendStatus(key, connected, message) {
+    // Replaced while the previous one was being sent.
+    if (key !== lastStatus) {
       return;
     }
-    lastStatus = key;
     try {
       await gladys.setConnectionStatus(connected, message);
     } catch (err) {
-      lastStatus = null;
+      if (key === lastStatus) {
+        lastStatus = null;
+      }
       logger.warn('Could not report the connection status', err.message);
     }
   }
@@ -172,19 +188,37 @@ export function registerHandlers(
     return { ...inventory, unitCount: registry.units.length };
   }
 
-  /** Read the account again while the refresh loop runs. */
-  async function rediscover() {
+  /**
+   * Read the account again while the refresh loop runs. Callers arriving
+   * during the discovery share it.
+   */
+  function rediscover() {
+    if (!rediscovering) {
+      const run = discoverAgain(generation).finally(() => {
+        if (rediscovering === run) {
+          rediscovering = null;
+        }
+      });
+      rediscovering = run;
+    }
+    return rediscovering;
+  }
+
+  async function discoverAgain(startedAs) {
     const result = await discover();
-    // Null when Gladys left during the discovery.
-    if (poller) {
+    if (startedAs === generation) {
       await poller.publish(registry.states());
-      poller?.postpone();
+    }
+    // Checked again: stopped or restarted meanwhile (Gladys gone, account
+    // unlinked or refused...), the status is no longer ours to report.
+    if (startedAs === generation && poller.running) {
+      poller.postpone();
       await reportConnected();
     }
     return result;
   }
 
-  /** A gateway reported appliances it did not so far: publish their devices. */
+  /** A gateway reported more than it did so far: publish the devices again. */
   async function publishNewDevices() {
     try {
       await gladys.publishDiscoveredDevices(registry.definitions());
@@ -205,6 +239,7 @@ export function registerHandlers(
 
   function stopAll() {
     generation += 1;
+    rediscovering = null;
     poller?.stop();
     poller = null;
     clearTimeout(retryTimer);
@@ -378,26 +413,28 @@ export function registerHandlers(
     await rediscover();
   });
 
+  /** Wait for an appliance that may still be found. Throws when it is not. */
+  async function findAppliance(externalId) {
+    while (!registry.has(externalId)) {
+      const discoveryDue = now() - lastDiscoveryAt >= REDISCOVERY_INTERVAL_MS;
+      if (initializing) {
+        // The start in progress, then the one that may replace it.
+        await initializing.catch(() => {});
+      } else if (poller?.running && (rediscovering || discoveryDue)) {
+        // The refresh loop finds the appliances of the gateways it knows. Only
+        // a discovery finds a gateway the account did not list.
+        await rediscover();
+      } else {
+        throw new Error(COMMAND_ERRORS.notAvailable);
+      }
+    }
+  }
+
   gladys.onSetValue(async (device, feature, value) => {
     if (readiness() !== 'ok') {
       throw new Error('No ViCare account linked');
     }
-    // Wait for the start in progress, and for the one that may replace it.
-    while (initializing && !registry.has(device.external_id)) {
-      await initializing.catch(() => {});
-    }
-    // The refresh loop finds the appliances of the gateways it knows. Only a
-    // discovery finds a gateway the account did not list.
-    if (
-      !registry.has(device.external_id) &&
-      poller?.running &&
-      now() - lastDiscoveryAt >= REDISCOVERY_INTERVAL_MS
-    ) {
-      await rediscover();
-    }
-    if (!registry.has(device.external_id)) {
-      throw new Error(COMMAND_ERRORS.notAvailable);
-    }
+    await findAppliance(device.external_id);
     const { gatewaySerial, published } = await registry.setValue(device, feature, value, client);
     logger.info(`Command ${feature.external_id} <- ${value}`);
     if (published !== undefined) {

@@ -43,7 +43,7 @@ export class Poller {
    * @param {(error: Error | null) => void} [options.onResult] - Outcome of every refresh.
    * @param {() => void} [options.onRefreshed] - Fresh features are in the registry.
    * @param {() => Promise<void>} [options.onNewDevices] - A gateway reported new
-   *   appliances: the registry holds more devices.
+   *   appliances or features: the devices of the registry changed.
    * @param {() => number} [options.now]
    */
   constructor({
@@ -69,6 +69,8 @@ export class Poller {
     this.soonTimer = null;
     this.soonGateways = new Set();
     this.refreshes = 0;
+    // Waiting for the quota to renew.
+    this.paused = false;
     // Feature external id -> { state, at } of the last value Gladys accepted.
     this.lastPublished = new Map();
   }
@@ -144,6 +146,7 @@ export class Poller {
   }
 
   schedule(delay) {
+    this.paused = false;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.tick(), delay);
   }
@@ -170,6 +173,7 @@ export class Poller {
     }
     if (delay !== null) {
       this.schedule(delay);
+      this.paused = failure instanceof ViCareRateLimitError;
     }
   }
 
@@ -190,8 +194,13 @@ export class Poller {
       const gateways = this.registry.gatewayList().filter((g) => serials.includes(g.serial));
       try {
         await this.refreshGateways(gateways);
-        if (this.running) {
-          this.onResult(null);
+        if (!this.running) {
+          return;
+        }
+        this.onResult(null);
+        // The quota renewed earlier than announced: no need to wait any longer.
+        if (this.paused) {
+          this.schedule(this.intervalMs());
         }
       } catch (err) {
         if (!this.running) {
@@ -200,6 +209,7 @@ export class Poller {
         const delay = this.handleError(err);
         if (this.running && delay !== null) {
           this.schedule(Math.max(delay, this.intervalMs()));
+          this.paused = err instanceof ViCareRateLimitError;
         }
       }
     }, REFRESH_AFTER_COMMAND_MS);

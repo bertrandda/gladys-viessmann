@@ -298,6 +298,34 @@ test('an appliance missing from the first answer of its gateway is found later',
   assert.equal(gladys.lastState(dhw.feature('target-temperature')), 55);
 });
 
+test('an appliance first reported in part is completed later', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const OUTSIDE = 'heating.sensors.temperature.outside';
+  let reported = (feature) => feature.feature === OUTSIDE;
+  const { gladys } = setup(t, {
+    config: linkedConfig(),
+    override: ({ url }) =>
+      url.pathname.endsWith(`/gateways/${BOILER_GATEWAY}/features`)
+        ? { status: 200, body: { data: fixture('gateway-boiler').data.filter(reported) } }
+        : undefined,
+  });
+  await gladys.connect();
+  const ids = gladys.externalIds('heat-generator', `${BOILER_GATEWAY}-0`);
+  const keys = () =>
+    gladys.discoveredDevices
+      .find((d) => d.external_id === ids.device)
+      .features.map((f) => f.external_id.split(':').pop());
+  assert.deepEqual(keys(), ['outside-temperature']);
+
+  // The complete answer, but without the value known so far: nothing is lost.
+  reported = (feature) => feature.feature !== OUTSIDE;
+  await advance(t, 2 * 120_000);
+  assert.ok(keys().includes('outside-temperature'));
+  assert.ok(keys().includes('burner-0-active'));
+  assert.equal(new Set(keys()).size, keys().length);
+  assert.equal(gladys.lastState(ids.feature('burner-0-active')), 0);
+});
+
 test('the old values of an offline gateway are never sent as fresh ones', async (t) => {
   let offline = false;
   const body = fixture('errors/gateway-offline');
@@ -386,6 +414,48 @@ for (const [name, read] of [
     assert.deepEqual(gladys.lastStatus(), { connected: true, message: undefined });
   });
 }
+
+test('a scan ending after the account was unlinked does not report it connected', async (t) => {
+  const { vicare, gladys } = setup(t, { config: linkedConfig() });
+  await gladys.connect();
+  // A changed value, for the scan to have something to publish.
+  vicare.setProperty(HEATPUMP_GATEWAY, '0', 'heating.dhw.temperature.main', 'value', 50);
+  const { publishStates } = gladys;
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  gladys.publishStates = async (states) => {
+    reached.resolve();
+    await answer.promise;
+    return publishStates(states);
+  };
+  const scanning = gladys.handlers.scanRequest();
+  await reached.promise;
+  await gladys.handlers.configUpdated({ ...gladys.config, client_id: 'another-client' });
+  answer.resolve();
+  await scanning;
+  assert.deepEqual(gladys.lastStatus(), { connected: false, message: MESSAGES.notLinked });
+});
+
+test('a status sent late never replaces a newer one', async (t) => {
+  const { gladys } = setup(t, { config: linkedConfig() });
+  const { setConnectionStatus } = gladys;
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  gladys.setConnectionStatus = async (connected, message) => {
+    if (connected) {
+      reached.resolve();
+      await answer.promise;
+    }
+    return setConnectionStatus(connected, message);
+  };
+  const connecting = gladys.connect();
+  await reached.promise;
+  const unlinking = gladys.handlers.configUpdated({ ...gladys.config, client_id: 'another' });
+  await new Promise((resolve) => setImmediate(resolve));
+  answer.resolve();
+  await Promise.all([connecting, unlinking]);
+  assert.deepEqual(gladys.lastStatus(), { connected: false, message: MESSAGES.notLinked });
+});
 
 test('the reading that follows a command updates the status', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -488,6 +558,30 @@ test('a command finds an appliance the account did not list at start-up', async 
   await setpoint();
   assert.equal(vicare.commands().length, 1);
   assert.equal(gladys.discoveredDevices.length, 6);
+});
+
+test('commands received together for an unknown appliance share one discovery', async (t) => {
+  let time = Date.now();
+  let partial = true;
+  const { vicare, gladys } = setup(t, {
+    config: linkedConfig({ token_expires_at: Number.MAX_SAFE_INTEGER }),
+    now: () => time,
+    override: ({ url }) =>
+      partial && url.pathname.endsWith('/equipment/installations')
+        ? { status: 200, body: { data: [] } }
+        : undefined,
+  });
+  await gladys.connect();
+  partial = false;
+  time += 3600 * 1000;
+  const calls = vicare.apiRequests().length;
+  const ids = gladys.externalIds('dhw', `${HEATPUMP_GATEWAY}-0`);
+  const send = (key, value) =>
+    gladys.handlers.setValue({ external_id: ids.device }, { external_id: ids.feature(key) }, value);
+  await Promise.all([send('mode', 0), send('target-temperature', 48)]);
+  assert.equal(vicare.commands().length, 2);
+  // The installations and one call per gateway, once, then the two commands.
+  assert.equal(vicare.apiRequests().length, calls + 3 + 2);
 });
 
 // An IAM accepting each refresh token once; `hold` holds back the first answer.

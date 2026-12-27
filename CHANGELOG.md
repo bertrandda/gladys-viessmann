@@ -29,6 +29,8 @@ the notes of the version's GitHub Release.
 - A reconnection to Gladys during the start left two refresh loops running,
   doubling the API calls.
 - A gateway in error no longer keeps the other ones from being updated.
+- Sensors and controls missing from the first answer of an appliance are now
+  added when it reports them, without a scan.
 - A reconnection to Gladys while the ViCare tokens were being renewed could
   leave the integration asking to click Connect again.
 - A command brought back to the value already in place (setpoint above the
