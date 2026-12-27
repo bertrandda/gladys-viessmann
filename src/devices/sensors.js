@@ -111,10 +111,14 @@ function todayConsumption(features, summaryFeature, historyFeature) {
 
 // Gas is reported in m³ by older boilers and in kWh by recent ones. kWh goes
 // to the energy category, m³ to the volume one: Gladys has no gas category.
+//
+// These values are running totals, growing all day long: `index-today`, never
+// `daily-consumption`. Gladys prices every state of a `daily-consumption` as
+// the consumption of a whole day, at the electricity tariff.
 const CONSUMPTION_UNITS = {
   kilowattHour: {
     category: DEVICE_FEATURE_CATEGORIES.ENERGY_SENSOR,
-    type: DEVICE_FEATURE_TYPES.ENERGY_SENSOR.DAILY_CONSUMPTION,
+    type: DEVICE_FEATURE_TYPES.ENERGY_SENSOR.INDEX_TODAY,
     unit: DEVICE_FEATURE_UNITS.KILOWATT_HOUR,
   },
   cubicMeter: {
