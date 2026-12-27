@@ -7,7 +7,7 @@
 // -----------------------------------------------------------------------------
 
 import { createLogger } from '@gladysassistant/integration-sdk';
-import { ViCareDeviceCommunicationError } from './vicare/errors.js';
+import { ViCareDeviceCommunicationError, isAccountError } from './vicare/errors.js';
 
 const logger = createLogger({ name: 'inventory' });
 
@@ -20,7 +20,8 @@ const SUPPORTED_DEVICE_TYPES = ['heating'];
  * @property {number | string} installationId
  * @property {string} serial
  * @property {{ id: string, modelId: string, status?: string }[]} devices - Supported appliances.
- * @property {object[] | null} features - Features of the gateway, null when it is unreachable.
+ * @property {object[] | null} features - Features of the gateway, null when it could not be read.
+ * @property {Error | null} error - Why it could not be read.
  */
 
 /**
@@ -46,22 +47,33 @@ export async function discoverInventory(client) {
           serial: String(gateway.serial),
           devices,
           features: null,
+          error: null,
         });
       }
     }
   }
 
+  let failure = null;
   for (const gateway of gateways) {
     try {
       gateway.features = await client.getGatewayFeatures(gateway.installationId, gateway.serial);
     } catch (err) {
-      // An offline gateway must not hide the other ones: its appliances are
-      // simply missing from this discovery.
-      if (!(err instanceof ViCareDeviceCommunicationError)) {
+      if (isAccountError(err)) {
         throw err;
       }
-      logger.warn(`Gateway ${gateway.serial} unreachable, skipped: ${err.message}`);
+      // A gateway that cannot be read must not hide the other ones: the poller
+      // tries it again, its appliances join the devices when it answers.
+      logger.warn(`Gateway ${gateway.serial} could not be read, skipped: ${err.message}`);
+      gateway.error = err;
+      if (!(err instanceof ViCareDeviceCommunicationError)) {
+        failure ??= err;
+      }
     }
+  }
+  // Nothing could be read, and not because the gateways are offline: the API
+  // itself is failing.
+  if (failure && gateways.every((gateway) => !gateway.features)) {
+    throw failure;
   }
 
   return { installationCount: installations.length, gateways };

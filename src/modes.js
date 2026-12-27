@@ -46,14 +46,19 @@ const CIRCUIT_MODE_TO_GLADYS = {
   dhwAndHeatingCooling: THERMOSTAT_MODE.AUTO,
 };
 
+const HEATING_ONLY_MODES = ['dhwAndHeating', 'heating'];
+const HEATING_COOLING_MODES = ['dhwAndHeatingCooling', 'heatingCooling'];
+
 // When writing, the first ViCare mode the appliance accepts wins. Turning a
 // circuit OFF prefers "dhw" over "standby" so hot water keeps running: the
-// water heater is a separate Gladys device with its own controls.
+// water heater is a separate Gladys device with its own controls. HEATING falls
+// back to the combined modes: some heat pumps (Vitocal 111-S, 200, 222-S) have
+// no other way to heat.
 const GLADYS_TO_CIRCUIT_MODES = {
   [THERMOSTAT_MODE.OFF]: ['dhw', 'standby'],
-  [THERMOSTAT_MODE.HEATING]: ['dhwAndHeating', 'heating'],
+  [THERMOSTAT_MODE.HEATING]: [...HEATING_ONLY_MODES, ...HEATING_COOLING_MODES],
   [THERMOSTAT_MODE.COOLING]: ['cooling'],
-  [THERMOSTAT_MODE.AUTO]: ['dhwAndHeatingCooling', 'heatingCooling'],
+  [THERMOSTAT_MODE.AUTO]: HEATING_COOLING_MODES,
 };
 
 // Operating mode of the domestic hot water (`heating.dhw.operating.modes.active`,
@@ -77,9 +82,22 @@ const GLADYS_TO_DHW_MODES = {
 
 /**
  * Gladys thermostat mode of a ViCare circuit mode, undefined when unknown.
+ *
+ * A combined mode reads HEATING on a circuit that has no heating-only mode:
+ * that is the mode HEATING was written with, and it must read back as itself.
+ * The Gladys thermostat writes its mode again every minute as long as the
+ * circuit reports another one, which would exhaust the API quota.
  * @param {string} vicareMode
+ * @param {string[]} [supportedModes] - `enum` of the appliance's `setMode` command.
  */
-export function circuitModeToGladys(vicareMode) {
+export function circuitModeToGladys(vicareMode, supportedModes = []) {
+  if (
+    HEATING_COOLING_MODES.includes(vicareMode) &&
+    supportedModes.length > 0 &&
+    !HEATING_ONLY_MODES.some((mode) => supportedModes.includes(mode))
+  ) {
+    return THERMOSTAT_MODE.HEATING;
+  }
   return CIRCUIT_MODE_TO_GLADYS[vicareMode];
 }
 

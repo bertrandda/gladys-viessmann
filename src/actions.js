@@ -3,7 +3,7 @@
 // is displayed under the button.
 // -----------------------------------------------------------------------------
 
-import { MESSAGES, errorMessage } from './messages.js';
+import { MESSAGES, errorMessage, gatewaysMessage } from './messages.js';
 
 /**
  * `test_connection`: list what the account holds and refresh the discovery.
@@ -25,18 +25,21 @@ export async function testConnection(app) {
   }
   const { installationCount, gateways, unitCount } = result;
   const appliances = gateways.flatMap((gateway) => gateway.devices);
-  const offline = gateways.filter((gateway) => !gateway.features).length;
+  const problems = gatewaysMessage({
+    total: gateways.length,
+    errors: gateways.map((gateway) => gateway.error).filter(Boolean),
+  });
   const models = [...new Set(appliances.map((device) => device.modelId))].join(', ') || '-';
-  const offlineEn = offline > 0 ? ` ${offline} gateway(s) unreachable right now.` : '';
-  const offlineFr = offline > 0 ? ` ${offline} passerelle(s) injoignable(s) pour le moment.` : '';
+  const problemsEn = problems ? ` ${problems.en}` : '';
+  const problemsFr = problems ? ` ${problems.fr}` : '';
   return {
     en:
       `Connected to ViCare: ${installationCount} installation(s), ${gateways.length} gateway(s), ` +
       `${appliances.length} heating appliance(s) (${models}). ` +
-      `${unitCount} device(s) available in the Discovery tab.${offlineEn}`,
+      `${unitCount} device(s) available in the Discovery tab.${problemsEn}`,
     fr:
       `Connecté à ViCare : ${installationCount} installation(s), ${gateways.length} passerelle(s), ` +
       `${appliances.length} appareil(s) de chauffage (${models}). ` +
-      `${unitCount} appareil(s) disponible(s) dans l'onglet Découverte.${offlineFr}`,
+      `${unitCount} appareil(s) disponible(s) dans l'onglet Découverte.${problemsFr}`,
   };
 }

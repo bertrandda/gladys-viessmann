@@ -10,6 +10,33 @@ the notes of the version's GitHub Release.
 
 ## [Unreleased]
 
+### Fixed
+
+- Energy costs far too high in Gladys: today's consumptions (electricity, and
+  gas in kWh) were priced again at every refresh. **To do after the update:**
+  open the Discovery tab of the integration and click "Update" on the boiler or
+  heat pump. The history is kept, and the wrong costs are removed.
+- Heat pumps without a heating-only mode (Vitocal 111-S, 200, 222-S...) refused
+  the Heating mode: a Gladys thermostat could stop them but not start them
+  again. Their combined mode now shows as Heating instead of Auto: check the
+  scenes relying on it.
+- A gateway offline when the integration started was never read again. It is now
+  tried at each of the first refreshes, then about once an hour, and found when
+  it comes back. The Configuration screen says how many gateways cannot be read,
+  and why.
+- Commands sent to an appliance that has not answered yet no longer use up the
+  API quota.
+- A reconnection to Gladys during the start left two refresh loops running,
+  doubling the API calls.
+- A gateway in error no longer keeps the other ones from being updated.
+- Sensors and controls missing from the first answer of an appliance are now
+  added when it reports them, without a scan.
+- A reconnection to Gladys while the ViCare tokens were being renewed could
+  leave the integration asking to click Connect again.
+- A command brought back to the value already in place (setpoint above the
+  maximum, for example) left the requested value on the dashboard for up to 30
+  minutes. The applied value now shows at once.
+
 ## [1.1.0] - 2026-10-16
 
 ### Added

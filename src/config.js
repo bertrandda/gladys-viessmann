@@ -48,5 +48,11 @@ export function tokensOf(config) {
   };
 }
 
+/** Whether two configs hold the same tokens. */
+export function sameTokens(a, b) {
+  const [first, second] = [tokensOf(a), tokensOf(b)];
+  return TOKEN_KEYS.every((key) => first[key] === second[key]);
+}
+
 /** Config patch erasing the stored tokens. */
 export const CLEARED_TOKENS = { access_token: '', refresh_token: '', token_expires_at: 0 };

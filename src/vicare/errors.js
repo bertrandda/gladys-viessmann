@@ -45,3 +45,12 @@ export class ViCareDeviceCommunicationError extends ViCareError {
     this.name = 'ViCareDeviceCommunicationError';
   }
 }
+
+/**
+ * Whether an error concerns the whole account (dead token, exhausted quota)
+ * rather than one gateway: calling the API again for the next one is pointless.
+ * @param {Error} err
+ */
+export function isAccountError(err) {
+  return err instanceof ViCareAuthError || err instanceof ViCareRateLimitError;
+}

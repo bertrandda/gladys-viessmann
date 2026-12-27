@@ -50,19 +50,30 @@ export class DeviceRegistry {
     this.gladys = gladys;
     this.units = [];
     this.byExternalId = new Map();
-    // Gateway serial -> { installationId, serial, features }
+    // Gateway serial -> { installationId, serial, devices, features, error }.
+    // `features` stays null until the gateway answered once, `error` says why
+    // its last reading failed.
     this.gateways = new Map();
   }
 
-  /** Replace the inventory (after a discovery). */
+  /**
+   * Replace the inventory (after a discovery). A gateway that did not answer
+   * is kept, so the poller finds it when it comes back; if it answered before,
+   * its appliances and last values stay too.
+   */
   update(inventory) {
-    this.units = buildUnits(this.gladys, inventory);
-    this.byExternalId = new Map(this.units.map((unit) => [unit.externalId, unit]));
+    const previous = this.gateways;
     this.gateways = new Map(
-      inventory.gateways
-        .filter((gateway) => gateway.features)
-        .map((gateway) => [gateway.serial, { ...gateway }]),
+      inventory.gateways.map((gateway) => [
+        gateway.serial,
+        {
+          ...gateway,
+          features: gateway.features ?? previous.get(gateway.serial)?.features ?? null,
+        },
+      ]),
     );
+    this.units = buildUnits(this.gladys, { gateways: [...this.gateways.values()] });
+    this.byExternalId = new Map(this.units.map((unit) => [unit.externalId, unit]));
   }
 
   /** The `publishDiscoveredDevices` payload. */
@@ -79,20 +90,57 @@ export class DeviceRegistry {
     return this.byExternalId.get(deviceExternalId);
   }
 
-  /** Gateways to poll: `{ installationId, serial }`. */
+  /** Gateways to poll. `answered`: read at least once since the start. */
   gatewayList() {
-    return [...this.gateways.values()].map(({ installationId, serial }) => ({
+    return [...this.gateways.values()].map(({ installationId, serial, features }) => ({
       installationId,
       serial,
+      answered: Boolean(features),
     }));
   }
 
-  /** Store fresh features of a gateway (from a poll). */
+  /**
+   * Store fresh features of a gateway (from a poll). What it did not report so
+   * far (gateway offline, appliance still starting) joins the devices.
+   * @returns {boolean} Whether the devices changed, to publish them to Gladys.
+   */
   setGatewayFeatures(serial, features) {
     const gateway = this.gateways.get(serial);
-    if (gateway) {
-      gateway.features = features;
+    if (!gateway) {
+      return false;
     }
+    gateway.features = features;
+    gateway.error = null;
+    let changed = false;
+    for (const fresh of buildUnits(this.gladys, { gateways: [gateway] })) {
+      const known = this.unit(fresh.externalId);
+      const unit = known?.completedWith(fresh) ?? fresh;
+      if (unit !== known) {
+        this.byExternalId.set(unit.externalId, unit);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.units = [...this.byExternalId.values()];
+    }
+    return changed;
+  }
+
+  /** This gateway could not be read: its last values are kept. */
+  setGatewayError(serial, error) {
+    const gateway = this.gateways.get(serial);
+    if (gateway) {
+      gateway.error = error;
+    }
+  }
+
+  /** Number of gateways, and the errors of those whose last reading failed. */
+  readings() {
+    const gateways = [...this.gateways.values()];
+    return {
+      total: gateways.length,
+      errors: gateways.map((gateway) => gateway.error).filter(Boolean),
+    };
   }
 
   /** Latest features of the appliance a unit belongs to. */
@@ -102,12 +150,15 @@ export class DeviceRegistry {
   }
 
   /**
-   * Current states of every device, or of the devices of one gateway.
+   * Current states of every device, or of the devices of one gateway. Those of
+   * a gateway that cannot be read are left out: Gladys dates a state when it
+   * receives it, so an old value would enter the history as a fresh one.
    * @param {string} [gatewaySerial]
    */
   states(gatewaySerial) {
     return this.units
       .filter((unit) => !gatewaySerial || unit.target.gatewaySerial === gatewaySerial)
+      .filter((unit) => !this.gateways.get(unit.target.gatewaySerial)?.error)
       .flatMap((unit) => unit.readStates(this.featuresOf(unit.target)));
   }
 

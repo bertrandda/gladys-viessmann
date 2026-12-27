@@ -146,6 +146,27 @@ test('the boiler generator reports gas in m³ and its burner, the heat pump its 
   assert.ok(!featureKeys(heatPump).some((key) => key.startsWith('gas-')));
 });
 
+test("today's running totals are never published as a consumption Gladys would price", () => {
+  // Gladys prices every state of a `daily-consumption` as a whole day of
+  // electricity: a total growing all day long would be counted at each refresh.
+  const inv = inventory();
+  const gas = inv.gateways[0].features.find((f) => f.feature === 'heating.gas.consumption.dhw');
+  gas.properties.day.unit = 'kilowattHour';
+  delete gas.properties.unit;
+  const energy = buildUnits(gladys, inv)
+    .flatMap((unit) => unit.definition.features)
+    .filter((f) => f.category === DEVICE_FEATURE_CATEGORIES.ENERGY_SENSOR);
+  const keys = new Set(energy.map((f) => f.external_id.split(':').pop()));
+  assert.deepEqual(
+    keys,
+    new Set(['gas-dhw-today', 'power-heating-today', 'power-dhw-today', 'power-total-today']),
+  );
+  assert.deepEqual(
+    new Set(energy.map((f) => f.type)),
+    new Set([DEVICE_FEATURE_TYPES.ENERGY_SENSOR.INDEX_TODAY]),
+  );
+});
+
 test('features of another device behind the same gateway never leak in', () => {
   // The fixture holds an outside temperature of -40 °C for RoomControl-1.
   const r = registry();

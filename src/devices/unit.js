@@ -39,14 +39,32 @@ export function buildUnit(gladys, { type, platformId, name, target, features, sp
   const described = specs
     .map((spec) => ({ spec, fields: spec.describe(features, target) }))
     .filter(({ fields }) => fields);
-  if (described.length === 0) {
-    return null;
-  }
+  return described.length === 0 ? null : assembleUnit({ ids, name, target, described });
+}
+
+/** The unit of a list of described specs: `{ spec, fields }`. */
+function assembleUnit({ ids, name, target, described }) {
   const specsByFeatureId = new Map(described.map(({ spec }) => [ids.feature(spec.key), spec]));
 
   return {
     externalId: ids.device,
     target,
+    described,
+
+    /**
+     * This unit completed with the features only another version of it has.
+     * Nothing is taken away: a value missing from one answer may come back.
+     * @param {object} other - The same unit, built from a later answer.
+     * @returns {object} This very unit when the other one brings nothing new.
+     */
+    completedWith(other) {
+      const keys = new Set(described.map(({ spec }) => spec.key));
+      const added = other.described.filter(({ spec }) => !keys.has(spec.key));
+      return added.length === 0
+        ? this
+        : assembleUnit({ ids, name, target, described: [...described, ...added] });
+    },
+
     definition: {
       name,
       external_id: ids.device,

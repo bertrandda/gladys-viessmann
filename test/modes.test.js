@@ -44,6 +44,17 @@ test('every Gladys circuit mode written back reads as itself', () => {
   }
 });
 
+test('a combined mode reads HEATING only where it is the only way to heat', () => {
+  const heatPump = ['dhw', 'dhwAndHeatingCooling', 'standby'];
+  assert.equal(circuitModeFromGladys(THERMOSTAT_MODE.HEATING, heatPump), 'dhwAndHeatingCooling');
+  assert.equal(circuitModeToGladys('dhwAndHeatingCooling', heatPump), THERMOSTAT_MODE.HEATING);
+  assert.equal(circuitModeToGladys('dhw', heatPump), THERMOSTAT_MODE.OFF);
+
+  const both = [...heatPump, 'dhwAndHeating'];
+  assert.equal(circuitModeFromGladys(THERMOSTAT_MODE.HEATING, both), 'dhwAndHeating');
+  assert.equal(circuitModeToGladys('dhwAndHeatingCooling', both), THERMOSTAT_MODE.AUTO);
+});
+
 test('hot water modes map to the Gladys water heater modes', () => {
   assert.equal(dhwModeToGladys('off'), WATER_HEATER_MODE.OFF);
   assert.equal(dhwModeToGladys('efficient'), WATER_HEATER_MODE.ECO);

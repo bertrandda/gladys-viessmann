@@ -22,8 +22,9 @@ function jsonResponse(status, body) {
 
 /**
  * @param {object} [options]
- * @param {(request: { method: string, url: URL, body: any }) => object | undefined} [options.override]
- *   Answer a request differently: return `{ status, body }`, or undefined for the default.
+ * @param {(request: { method: string, url: URL, body: any }) => object | undefined | Promise<object | undefined>} [options.override]
+ *   Answer a request differently: return `{ status, body }`, or undefined for the
+ *   default. A promise holds the answer back until it resolves.
  */
 export function createFakeViCare({ override } = {}) {
   const requests = [];
@@ -46,7 +47,7 @@ export function createFakeViCare({ override } = {}) {
     const request = { method, url, body, headers: init.headers ?? {} };
     requests.push(request);
 
-    const custom = override?.(request);
+    const custom = await override?.(request);
     if (custom) {
       return jsonResponse(custom.status ?? 200, custom.body);
     }
@@ -96,6 +97,28 @@ export function createFakeViCare({ override } = {}) {
         (e) => e.feature === feature && e.deviceId === deviceId,
       );
       entity.properties[property].value = value;
+    },
+  };
+}
+
+/**
+ * An `override` holding back the first list of installations: `reached` resolves
+ * once the discovery waits for it, `release()` lets it carry on.
+ */
+export function holdFirstDiscovery() {
+  const reached = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  let held = false;
+  return {
+    reached: reached.promise,
+    release: () => answer.resolve(),
+    override: ({ url }) => {
+      if (held || !url.pathname.endsWith('/equipment/installations')) {
+        return undefined;
+      }
+      held = true;
+      reached.resolve();
+      return answer.promise;
     },
   };
 }
